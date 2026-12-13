@@ -31,6 +31,14 @@ QColor avatarColor(const QString &name)
     return QColor::fromHsv(int(h % 360), 95, v);
 }
 
+QString humanSize(qint64 bytes)
+{
+    if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
+    if (bytes < 1024 * 1024) return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
+    if (bytes < 1024LL * 1024 * 1024) return QStringLiteral("%1 MB").arg(bytes / 1024.0 / 1024.0, 0, 'f', 1);
+    return QStringLiteral("%1 GB").arg(bytes / 1024.0 / 1024.0 / 1024.0, 0, 'f', 2);
+}
+
 QString avatarLetter(const QString &name)
 {
     if (name.isEmpty()) return QStringLiteral("?");
@@ -46,7 +54,14 @@ MessageBubbleDelegate::Layout MessageBubbleDelegate::computeLayout(
     Layout L;
     L.mine = index.data(MessageModel::MineRole).toBool();
 
-    const QString text = index.data(MessageModel::TextRole).toString();
+    const bool isFile = index.data(MessageModel::IsFileRole).toBool();
+    const QString fileName = index.data(MessageModel::FileNameRole).toString();
+    const qint64 fileSize = index.data(MessageModel::FileSizeRole).toLongLong();
+
+    const QString text = isFile
+        ? QStringLiteral("📎 %1\n%2").arg(fileName, humanSize(fileSize))
+        : index.data(MessageModel::TextRole).toString();
+
     const QString meta = index.data(MessageModel::MetaRole).toString();
     const QString sender = index.data(MessageModel::SenderRole).toString();
 
@@ -110,7 +125,14 @@ void MessageBubbleDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
     if (!index.isValid()) return;
 
     const Layout L = computeLayout(option, index);
-    const QString text = index.data(MessageModel::TextRole).toString();
+    const bool isFile = index.data(MessageModel::IsFileRole).toBool();
+    const QString fileName = index.data(MessageModel::FileNameRole).toString();
+    const qint64 fileSize = index.data(MessageModel::FileSizeRole).toLongLong();
+
+    const QString text = isFile
+        ? QStringLiteral("📎 %1\n%2").arg(fileName, humanSize(fileSize))
+        : index.data(MessageModel::TextRole).toString();
+
     const QString meta = index.data(MessageModel::MetaRole).toString();
     const QString sender = index.data(MessageModel::SenderRole).toString();
     const int status = index.data(MessageModel::StatusRole).toInt();

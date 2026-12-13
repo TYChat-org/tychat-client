@@ -5,6 +5,7 @@
 
 #include "core/NetClient.h"
 #include "core/PluginManager.h"
+#include "core/FileClient.h"
 
 class QListWidget;
 class QListWidgetItem;
@@ -53,6 +54,11 @@ private slots:
     void onConversationClicked();
     void onMemberClicked(QListWidgetItem *item);
     void sendCurrent();
+    void onAttach();
+    void onUploadProgress(qint64 sent, qint64 total);
+    void onUploadFinished(const QJsonObject &meta);
+    void onUploadFailed(const QString &error);
+    void onChatViewDoubleClicked(const QModelIndex &index);
 
 private:
     void buildUi();
@@ -73,7 +79,9 @@ private:
     NetClient *m_net = nullptr;
     SessionStore *m_store = nullptr;
     PluginManager *m_plugins = nullptr;
+    FileClient *m_files = nullptr;
     QMenu *m_serviceMenu = nullptr;
+    QPushButton *m_attachBtn = nullptr;
     QTabWidget *m_rightTabs = nullptr;
     QListWidget *m_memberList = nullptr;
 

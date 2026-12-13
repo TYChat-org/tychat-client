@@ -1,6 +1,9 @@
 #include "ui/MainWindow.h"
 
 #include <QDateTime>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QJsonObject>
 #include <QDesktopServices>
 #include <QDir>
 #include <QMenuBar>
@@ -118,6 +121,7 @@ MainWindow::MainWindow(QWidget *parent)
     resize(1080, 720);
 
     m_net = new NetClient(this);
+    m_files = new FileClient(this);
     m_store = new SessionStore(this);
     m_store->bindTo(m_net);
 
@@ -201,12 +205,16 @@ void MainWindow::buildUi()
     centerLayout->addWidget(m_chatView, 1);
 
     auto *inputRow = new QHBoxLayout();
+    m_attachBtn = new QPushButton(QStringLiteral("📎"), centerPanel);
+    m_attachBtn->setToolTip(QStringLiteral("发送文件"));
+    m_attachBtn->setFixedWidth(40);
     m_input = new QPlainTextEdit(centerPanel);
     m_input->setPlaceholderText(QStringLiteral("输入消息，Enter 发送，Shift+Enter 换行"));
     m_input->setMaximumHeight(88);
     m_input->installEventFilter(this);
     m_sendBtn = new QPushButton(QStringLiteral("发送"), centerPanel);
     m_sendBtn->setMinimumWidth(80);
+    inputRow->addWidget(m_attachBtn, 0, Qt::AlignBottom);
     inputRow->addWidget(m_input, 1);
     inputRow->addWidget(m_sendBtn, 0, Qt::AlignBottom);
     centerLayout->addLayout(inputRow);
@@ -252,6 +260,13 @@ void MainWindow::wireSignals()
     connect(m_convList, &QListWidget::itemClicked, this, &MainWindow::onConversationClicked);
     connect(m_memberList, &QListWidget::itemClicked, this, &MainWindow::onMemberClicked);
     connect(m_sendBtn, &QPushButton::clicked, this, &MainWindow::sendCurrent);
+    connect(m_attachBtn, &QPushButton::clicked, this, &MainWindow::onAttach);
+
+    connect(m_files, &FileClient::uploadProgress, this, &MainWindow::onUploadProgress);
+    connect(m_files, &FileClient::uploadFinished, this, &MainWindow::onUploadFinished);
+    connect(m_files, &FileClient::uploadFailed, this, &MainWindow::onUploadFailed);
+
+    connect(m_chatView, &QListView::doubleClicked, this, &MainWindow::onChatViewDoubleClicked);
 
     connect(m_store, &SessionStore::unreadChanged, this, [this](const QString &, int) {
         updateTrayUnread();
@@ -492,6 +507,15 @@ void MainWindow::onReady()
     setStatusText(QStringLiteral("已连接 · %1").arg(m_net->userName()));
     setWindowTitle(QStringLiteral("TYChat — %1").arg(m_net->userName()));
 
+    // 配置文件服务
+    if (m_net->filePort() > 0 && !m_net->fileToken().isEmpty()) {
+        m_files->configure(m_net->host(), m_net->filePort(), m_net->fileToken(), m_net->maxFileSize());
+        m_attachBtn->setEnabled(true);
+    } else {
+        m_attachBtn->setEnabled(false);
+        m_attachBtn->setToolTip(QStringLiteral("服务端未启用文件传输"));
+    }
+
     if (!m_store->hasConversation(QStringLiteral("#general"))) {
         m_store->ensureConversation(QStringLiteral("#general"), QStringLiteral("general"));
     }
@@ -671,6 +695,86 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         }
     }
     return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::onAttach()
+{
+    if (m_currentConv.isEmpty()) {
+        setStatusText(QStringLiteral("请先选择一个会话"));
+        return;
+    }
+    if (!m_files->isConfigured()) {
+        QMessageBox::information(this, QStringLiteral("无法发送文件"),
+                                 QStringLiteral("当前服务端没有启用文件传输功能。"));
+        return;
+    }
+
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择要发送的文件"));
+    if (path.isEmpty()) return;
+
+    setStatusText(QStringLiteral("正在上传 %1 ...").arg(QFileInfo(path).fileName()));
+    m_attachBtn->setEnabled(false);
+    m_files->upload(path);
+}
+
+void MainWindow::onUploadProgress(qint64 sent, qint64 total)
+{
+    if (total <= 0) return;
+    const int pct = int(sent * 100 / total);
+    setStatusText(QStringLiteral("上传中 %1%  (%2 / %3)")
+                      .arg(pct)
+                      .arg(sent / 1024)
+                      .arg(total / 1024));
+}
+
+void MainWindow::onUploadFinished(const QJsonObject &meta)
+{
+    m_attachBtn->setEnabled(true);
+
+    if (m_currentConv.isEmpty()) {
+        setStatusText(QStringLiteral("上传完成，但没有选中的会话"));
+        return;
+    }
+
+    const QString id = m_net->sendFileMessage(m_currentConv, meta);
+    if (id.isEmpty()) {
+        setStatusText(QStringLiteral("发送失败：连接未就绪"));
+        return;
+    }
+
+    setStatusText(QStringLiteral("已发送文件：%1").arg(meta.value(QStringLiteral("name")).toString()));
+}
+
+void MainWindow::onUploadFailed(const QString &error)
+{
+    m_attachBtn->setEnabled(true);
+    setStatusText(QStringLiteral("上传失败：%1").arg(error));
+    QMessageBox::warning(this, QStringLiteral("上传失败"), error);
+}
+
+void MainWindow::onChatViewDoubleClicked(const QModelIndex &index)
+{
+    if (!index.isValid()) return;
+    if (!index.data(MessageModel::IsFileRole).toBool()) return;
+
+    const QString fileId = index.data(MessageModel::FileIdRole).toString();
+    const QString fileName = index.data(MessageModel::FileNameRole).toString();
+    if (fileId.isEmpty()) return;
+
+    const QString savePath = QFileDialog::getSaveFileName(this, QStringLiteral("保存文件"), fileName);
+    if (savePath.isEmpty()) return;
+
+    setStatusText(QStringLiteral("正在下载 %1 ...").arg(fileName));
+    m_files->download(fileId, savePath);
+
+    // 下载完成提示（一次性连接）
+    connect(m_files, &FileClient::downloadFinished, this, [this](const QString &p) {
+        setStatusText(QStringLiteral("已保存：%1").arg(p));
+    }, Qt::SingleShotConnection);
+    connect(m_files, &FileClient::downloadFailed, this, [this](const QString &e) {
+        setStatusText(QStringLiteral("下载失败：%1").arg(e));
+        QMessageBox::warning(this, QStringLiteral("下载失败"), e);
+    }, Qt::SingleShotConnection);
 }
 
 void MainWindow::sendCurrent()

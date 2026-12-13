@@ -24,6 +24,10 @@ public:
         MineRole,
         StatusRole,
         SeqRole,
+        IsFileRole,
+        FileIdRole,
+        FileNameRole,
+        FileSizeRole,
     };
     Q_ENUM(Role)
 

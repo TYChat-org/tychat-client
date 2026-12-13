@@ -58,10 +58,21 @@ public:
     QString serverName() const { return m_serverName; }
     qint64 maxSeq() const { return m_maxSeq; }
 
+    /** 文件服务（由 auth.ok 下发，未启用时为 0/空） */
+    QString fileToken() const { return m_fileToken; }
+    quint16 filePort() const { return m_filePort; }
+    qint64 maxFileSize() const { return m_maxFileSize; }
+
     int pendingCount() const { return int(m_outbox.size()); }
 
     /** 发送文本消息；返回消息 id，未就绪或内容为空时返回空字符串 */
     QString sendMessage(const QString &to, const QString &text, const QString &replyTo = QString());
+
+    /** 发送文件消息（fileMeta 为上传接口返回的元数据） */
+    QString sendFileMessage(const QString &to, const QJsonObject &fileMeta);
+
+    /** 当前连接的主机名（用于配置文件服务） */
+    QString host() const { return m_host; }
 
     /** 请求补拉 */
     void requestSync(const QString &channel, qint64 afterSeq, int limit = 0);
@@ -121,6 +132,10 @@ private:
     QString m_userId;
     QString m_serverName;
     qint64 m_maxSeq = 0;
+
+    QString m_fileToken;
+    quint16 m_filePort = 0;
+    qint64 m_maxFileSize = 0;
 
     qint64 m_lastFrameAt = 0;
     int m_backoffIndex = 0;

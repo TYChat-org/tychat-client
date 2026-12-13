@@ -96,6 +96,24 @@ QString NetClient::sendMessage(const QString &to, const QString &text, const QSt
     return id;
 }
 
+QString NetClient::sendFileMessage(const QString &to, const QJsonObject &fileMeta)
+{
+    if (m_state != State::Ready) return QString();
+    if (fileMeta.value(QStringLiteral("id")).toString().isEmpty()) return QString();
+
+    Envelope env = Envelope::make(QString::fromLatin1(proto::MsgType::kChatSend), m_userId, to);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("kind"), QStringLiteral("file"));
+    body.insert(QStringLiteral("file"), fileMeta);
+    env.body = body;
+
+    const QString id = env.id;
+    m_outbox.insert(id, Pending{env, 0});
+    sendEnvelope(env);
+    return id;
+}
+
 void NetClient::requestSync(const QString &channel, qint64 afterSeq, int limit)
 {
     if (m_state != State::Ready) return;
@@ -184,6 +202,11 @@ void NetClient::handleEnvelope(const Envelope &env)
         m_userId = env.body.value(QStringLiteral("user_id")).toString();
         const QString name = env.body.value(QStringLiteral("name")).toString();
         if (!name.isEmpty()) m_userName = name;
+
+        // 文件服务信息（服务端未启用时为 0/空）
+        m_fileToken = env.body.value(QStringLiteral("file_token")).toString();
+        m_filePort = quint16(env.body.value(QStringLiteral("file_port")).toInt(0));
+        m_maxFileSize = env.body.value(QStringLiteral("max_file_size")).toInteger(0);
 
         m_backoffIndex = 0;
         m_attempt = 0;

@@ -84,6 +84,14 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
         return int(m.status);
     case SeqRole:
         return qlonglong(m.seq);
+    case IsFileRole:
+        return m.isFile();
+    case FileIdRole:
+        return m.file.id;
+    case FileNameRole:
+        return m.file.name;
+    case FileSizeRole:
+        return qlonglong(m.file.size);
     default:
         return QVariant();
     }

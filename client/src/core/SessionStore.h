@@ -15,6 +15,18 @@ namespace tychat {
 
 class NetClient;
 
+/** 文件消息的附件信息 */
+struct FileAttachment
+{
+    QString id;
+    QString name;
+    QString mime;
+    QString sha256;
+    qint64 size = 0;
+
+    bool isValid() const { return !id.isEmpty(); }
+};
+
 /** 一条消息（UI 视角） */
 struct Message
 {
@@ -28,6 +40,9 @@ struct Message
     qint64 ts = 0;
     bool mine = false;
     Status status = Status::Sent;
+
+    FileAttachment file;   // kind=file 时有效
+    bool isFile() const { return file.isValid(); }
 
     /** 从协议信封构造；selfId 用于判断 mine */
     static Message fromEnvelope(const Envelope &env, const QString &selfId);

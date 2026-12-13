@@ -41,8 +41,15 @@ Message Message::fromEnvelope(const Envelope &env, const QString &selfId)
     m.status = Status::Sent;
 
     const QString kind = env.body.value(QStringLiteral("kind")).toString();
-    if (kind == QLatin1String("text") || kind.isEmpty()) {
-        m.text = env.body.value(QStringLiteral("text")).toString();
+
+    if (kind == QLatin1String("file")) {
+        const QJsonObject f = env.body.value(QStringLiteral("file")).toObject();
+        m.file.id = f.value(QStringLiteral("id")).toString();
+        m.file.name = f.value(QStringLiteral("name")).toString();
+        m.file.mime = f.value(QStringLiteral("mime")).toString();
+        m.file.sha256 = f.value(QStringLiteral("sha256")).toString();
+        m.file.size = f.value(QStringLiteral("size")).toInteger(0);
+        m.text = m.file.name;   // 文本位置显示文件名，便于搜索与预览
     } else {
         m.text = env.body.value(QStringLiteral("text")).toString();
     }
