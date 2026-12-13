@@ -7,6 +7,7 @@
 #include <QTextDocument>
 
 #include "ui/MessageModel.h"
+#include "ui/Theme.h"
 
 namespace tychat {
 
@@ -25,7 +26,9 @@ constexpr qreal kMinBubbleWidth = 56.0;
 QColor avatarColor(const QString &name)
 {
     const uint h = qHash(name.isEmpty() ? QStringLiteral("?") : name);
-    return QColor::fromHsv(int(h % 360), 95, 205);
+    // 深色主题下压暗一点，避免圆点过于刺眼
+    const int v = Theme::instance().isDark() ? 170 : 205;
+    return QColor::fromHsv(int(h % 360), 95, v);
 }
 
 QString avatarLetter(const QString &name)
@@ -119,8 +122,9 @@ void MessageBubbleDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
     // ---- 元信息（名字 · 时间） ----
     QFont metaFont = option.font;
     metaFont.setPointSizeF(qMax(7.5, option.font.pointSizeF() - 1.5));
+    const ThemeColors &c = Theme::instance().colors();
     painter->setFont(metaFont);
-    painter->setPen(QColor(0x9c, 0xa3, 0xaf));
+    painter->setPen(c.textDim);
 
     QRectF metaRect = L.meta;
     if (L.mine) {
@@ -137,14 +141,14 @@ void MessageBubbleDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
     avatarFont.setPointSizeF(qMax(9.5, option.font.pointSizeF()));
     avatarFont.setBold(true);
     painter->setFont(avatarFont);
-    painter->setPen(Qt::white);
+    painter->setPen(c.avatarText);
     painter->drawText(L.avatar, Qt::AlignCenter, avatarLetter(L.mine ? QStringLiteral("我") : sender));
 
     // ---- 气泡 ----
     QPainterPath path;
     path.addRoundedRect(L.bubble, 10.0, 10.0);
     painter->setPen(Qt::NoPen);
-    painter->setBrush(L.mine ? QColor(0x1a, 0x56, 0xdb) : QColor(0xf2, 0xf3, 0xf5));
+    painter->setBrush(L.mine ? c.bubbleMine : c.bubbleOther);
     painter->drawPath(path);
 
     // ---- 正文 ----
@@ -158,10 +162,11 @@ void MessageBubbleDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
 
     painter->save();
     painter->translate(L.text.topLeft());
-    painter->setPen(L.mine ? QColor(Qt::white) : QColor(0x11, 0x18, 0x27));
+    const QColor bodyColor = L.mine ? c.bubbleMineText : c.bubbleOtherText;
+    painter->setPen(bodyColor);
 
     QAbstractTextDocumentLayout::PaintContext ctx;
-    ctx.palette.setColor(QPalette::Text, L.mine ? QColor(Qt::white) : QColor(0x11, 0x18, 0x27));
+    ctx.palette.setColor(QPalette::Text, bodyColor);
     ctx.clip = QRectF(0, 0, L.textSize.width(), L.textSize.height());
     doc.documentLayout()->draw(painter, ctx);
     painter->restore();
@@ -171,7 +176,7 @@ void MessageBubbleDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
         QFont tiny = option.font;
         tiny.setPointSizeF(qMax(7.5, option.font.pointSizeF() - 1.5));
         painter->setFont(tiny);
-        painter->setPen(status == 2 ? QColor(0xdc, 0x26, 0x26) : QColor(0x9c, 0xa3, 0xaf));
+        painter->setPen(status == 2 ? c.danger : c.textDim);
 
         const QString mark = status == 2 ? QStringLiteral("发送失败") : QStringLiteral("发送中…");
         painter->drawText(QRectF(L.bubble.left(), L.bubble.bottom() + 1, L.bubble.width(), 14),

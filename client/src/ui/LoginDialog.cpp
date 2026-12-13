@@ -11,6 +11,7 @@
 #include <QVBoxLayout>
 
 #include "core/Protocol.h"
+#include "ui/Theme.h"
 
 namespace tychat {
 
@@ -19,6 +20,10 @@ LoginDialog::LoginDialog(QWidget *parent)
 {
     setWindowTitle(QStringLiteral("连接到 TYChat"));
     setModal(true);
+    Theme::instance().applyTo(this);
+    connect(&Theme::instance(), &Theme::changed, this, [this] {
+        Theme::instance().applyTo(this);
+    });
     buildUi();
     loadSettings();
 }
@@ -31,7 +36,7 @@ void LoginDialog::buildUi()
 
     auto *tip = new QLabel(QStringLiteral("填写内网服务器的地址，或点「自动发现」在同网段内查找。"), this);
     tip->setWordWrap(true);
-    tip->setStyleSheet(QStringLiteral("color:#6b7280;"));
+    tip->setProperty("role", "hint");
     root->addWidget(tip);
 
     auto *form = new QFormLayout();
@@ -62,7 +67,7 @@ void LoginDialog::buildUi()
     auto *discoverRow = new QHBoxLayout();
     m_discoverBtn = new QPushButton(QStringLiteral("自动发现"), this);
     m_status = new QLabel(this);
-    m_status->setStyleSheet(QStringLiteral("color:#6b7280;"));
+    m_status->setProperty("role", "hint");
     discoverRow->addWidget(m_discoverBtn);
     discoverRow->addWidget(m_status, 1);
     root->addLayout(discoverRow);
@@ -142,8 +147,10 @@ QString LoginDialog::nickname() const
 void LoginDialog::setStatus(const QString &text, bool isError)
 {
     m_status->setText(text);
-    m_status->setStyleSheet(isError ? QStringLiteral("color:#dc2626;")
-                                    : QStringLiteral("color:#6b7280;"));
+    m_status->setProperty("error", isError);
+    // 属性变化需要重新 polish 才会应用 QSS 选择器
+    m_status->style()->unpolish(m_status);
+    m_status->style()->polish(m_status);
 }
 
 void LoginDialog::startDiscovery()

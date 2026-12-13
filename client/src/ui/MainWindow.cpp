@@ -28,6 +28,7 @@
 #include "ui/LoginDialog.h"
 #include "ui/MessageBubbleDelegate.h"
 #include "ui/MessageModel.h"
+#include "ui/Theme.h"
 
 namespace tychat {
 
@@ -59,13 +60,15 @@ QIcon makeAppIcon(int size = 64)
 /** 在线状态圆点 */
 QIcon makeDot(bool online)
 {
+    const ThemeColors &c = Theme::instance().colors();
+
     QPixmap pm(12, 12);
     pm.fill(Qt::transparent);
 
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setPen(Qt::NoPen);
-    p.setBrush(online ? QColor(0x22, 0xc5, 0x5e) : QColor(0xc7, 0xcb, 0xd1));
+    p.setBrush(online ? c.online : c.offline);
     p.drawEllipse(2, 2, 8, 8);
     p.end();
 
@@ -115,6 +118,14 @@ MainWindow::MainWindow(QWidget *parent)
     wireSignals();
     setupTray();
 
+    // 跟随系统深浅色切换
+    connect(&Theme::instance(), &Theme::changed, this, [this] {
+        Theme::instance().applyTo(this);
+        refreshMemberList(m_lastPresence);
+        m_chatView->viewport()->update();
+        if (!m_currentConv.isEmpty()) renderConversation(m_currentConv);
+    });
+
     setWindowIcon(makeAppIcon());
 
     QTimer::singleShot(0, this, &MainWindow::openLogin);
@@ -128,14 +139,7 @@ MainWindow::~MainWindow() = default;
 
 void MainWindow::buildUi()
 {
-    setStyleSheet(QStringLiteral(R"(
-        QListWidget { border: none; outline: none; background: #f7f8fa; }
-        QListWidget::item { padding: 8px 12px; border-radius: 6px; }
-        QListWidget::item:selected { background: #e3ecfd; color: #1a56db; }
-        QListView { background: #ffffff; border: none; }
-        QPlainTextEdit { border: 1px solid #dfe3e8; border-radius: 8px; padding: 8px; }
-        QPushButton { padding: 6px 16px; border-radius: 6px; }
-    )"));
+    Theme::instance().applyTo(this);
 
     auto *splitter = new QSplitter(Qt::Horizontal, this);
 
@@ -146,14 +150,14 @@ void MainWindow::buildUi()
     leftLayout->setSpacing(6);
 
     auto *brand = new QLabel(QStringLiteral("TYChat"), leftPanel);
-    brand->setStyleSheet(QStringLiteral("font-size:15px; font-weight:600; padding-left:6px;"));
+    brand->setProperty("role", "brand");
     leftLayout->addWidget(brand);
 
     m_convList = new QListWidget(leftPanel);
     leftLayout->addWidget(m_convList, 1);
 
     m_statusLabel = new QLabel(QStringLiteral("未连接"), leftPanel);
-    m_statusLabel->setStyleSheet(QStringLiteral("color:#8a8f98; font-size:11px; padding-left:6px;"));
+    m_statusLabel->setProperty("role", "dim");
     leftLayout->addWidget(m_statusLabel);
 
     // ---- 中：消息 ----
@@ -164,9 +168,9 @@ void MainWindow::buildUi()
 
     auto *header = new QHBoxLayout();
     m_titleLabel = new QLabel(QStringLiteral("未选择会话"), centerPanel);
-    m_titleLabel->setStyleSheet(QStringLiteral("font-size:16px; font-weight:600;"));
+    m_titleLabel->setProperty("role", "title");
     m_subtitleLabel = new QLabel(centerPanel);
-    m_subtitleLabel->setStyleSheet(QStringLiteral("color:#8a8f98; font-size:12px;"));
+    m_subtitleLabel->setProperty("role", "sub");
     header->addWidget(m_titleLabel);
     header->addWidget(m_subtitleLabel);
     header->addStretch();
@@ -198,7 +202,7 @@ void MainWindow::buildUi()
     rightLayout->setSpacing(6);
 
     auto *memberTitle = new QLabel(QStringLiteral("在线成员"), rightPanel);
-    memberTitle->setStyleSheet(QStringLiteral("color:#8a8f98; font-size:11px; padding-left:6px;"));
+    memberTitle->setProperty("role", "dim");
     rightLayout->addWidget(memberTitle);
 
     m_memberList = new QListWidget(rightPanel);
@@ -542,6 +546,7 @@ void MainWindow::sendCurrent()
 
 void MainWindow::onPresenceUpdated(const QJsonArray &users)
 {
+    m_lastPresence = users;
     refreshMemberList(users);
 }
 

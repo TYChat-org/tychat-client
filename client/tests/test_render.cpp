@@ -13,6 +13,7 @@
 #include "core/SessionStore.h"
 #include "ui/MessageBubbleDelegate.h"
 #include "ui/MessageModel.h"
+#include "ui/Theme.h"
 
 using namespace tychat;
 
@@ -55,6 +56,26 @@ static Message mk(const QString &id, const QString &sender, const QString &text,
     return m;
 }
 
+static void testThemeSwitch()
+{
+    Theme &t = Theme::instance();
+
+    t.setForcedDark(false);
+    const QString light = t.styleSheet();
+    const QColor lightBg = t.colors().windowBg;
+
+    t.setForcedDark(true);
+    const QString dark = t.styleSheet();
+    const QColor darkBg = t.colors().windowBg;
+
+    CHECK(light != dark);
+    CHECK(lightBg.lightness() > darkBg.lightness());
+    CHECK(t.isDark());
+
+    t.clearForced();
+    CHECK(light == t.styleSheet() || !t.isDark());
+}
+
 int runRenderTests()
 {
     QVector<Message> msgs;
@@ -76,6 +97,8 @@ int runRenderTests()
              QStringLiteral("今天的会取消了"));
     CHECK_EQ(model.data(model.index(2), MessageModel::MineRole).toBool(), true);
     CHECK_EQ(model.data(model.index(0), MessageModel::MineRole).toBool(), false);
+
+    testThemeSwitch();
 
     MessageBubbleDelegate delegate;
     QListView view;
@@ -125,6 +148,57 @@ int runRenderTests()
     QDir().mkpath(dir);
     const QString out = dir + QStringLiteral("/bubble-preview.png");
     CHECK(img.save(out));
+
+    // ---------------- 深色主题 ----------------
+    Theme::instance().setForcedDark(true);
+    view.setStyleSheet(Theme::instance().styleSheet());
+    view.viewport()->update();
+    for (int i = 0; i < 5; ++i) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+    }
+
+    const QPixmap darkPm = view.grab();
+    CHECK(!darkPm.isNull());
+    const QImage darkImg = darkPm.toImage();
+
+    int darkColored = 0;
+    int darkBlueish = 0;
+    double lightAvg = 0.0;
+    double darkAvg = 0.0;
+    int samples = 0;
+
+    for (int y = 0; y < darkImg.height(); y += 3) {
+        for (int x = 0; x < darkImg.width(); x += 3) {
+            const QColor dc = darkImg.pixelColor(x, y);
+            const QColor lc = img.pixelColor(x, y);
+            darkAvg += (dc.red() + dc.green() + dc.blue()) / 3.0;
+            lightAvg += (lc.red() + lc.green() + lc.blue()) / 3.0;
+            samples++;
+
+            if (dc != Qt::white) darkColored++;
+            if (dc.blue() > dc.red() + 20) darkBlueish++;
+        }
+    }
+    lightAvg /= qMax(1, samples);
+    darkAvg /= qMax(1, samples);
+
+    // 深色整体亮度必须明显低于浅色
+    CHECK(darkAvg < lightAvg - 60.0);
+    // 左上角应是深色背景而不是白底
+    const QColor corner = darkImg.pixelColor(3, 3);
+    CHECK(corner.red() < 90 && corner.green() < 90 && corner.blue() < 90);
+    // 深色下自己的气泡仍是蓝色系
+    CHECK(darkBlueish > 100);
+    CHECK(darkColored > 1000);
+
+    const QString darkOut = dir + QStringLiteral("/bubble-preview-dark.png");
+    CHECK(darkImg.save(darkOut));
+
+    std::printf("[render] 深色: 平均亮度 浅=%.0f 深=%.0f，蓝色像素 %d，预览 %s\n",
+                lightAvg, darkAvg, darkBlueish,
+                QFileInfo(darkOut).absoluteFilePath().toUtf8().constData());
+
+    Theme::instance().clearForced();
 
     std::printf("[render] 非白像素 %d，蓝色 %d，灰色 %d，预览 %s\n", colored, blueish, grayish,
                 QFileInfo(out).absoluteFilePath().toUtf8().constData());

@@ -78,6 +78,7 @@ private:
     QLabel *m_statusLabel = nullptr;
 
     QString m_currentConv;
+    QJsonArray m_lastPresence;
 
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;
