@@ -465,8 +465,13 @@ void MainWindow::notifyNewMessage(const Message &msg)
     m_lastNotifyAt = now;
 
     const QString from = msg.mine ? QStringLiteral("我") : m_store->userName(msg.sender);
-    QString body = msg.text.simplified();
-    if (body.size() > 80) body = body.left(80) + QStringLiteral("…");
+    QString body;
+    if (msg.isFile()) {
+        body = QStringLiteral("[文件] %1").arg(msg.file.name);
+    } else {
+        body = msg.text.simplified();
+        if (body.size() > 80) body = body.left(80) + QStringLiteral("…");
+    }
 
     m_tray->showMessage(from, body, QSystemTrayIcon::Information, 4000);
 }
