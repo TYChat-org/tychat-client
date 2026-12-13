@@ -126,7 +126,10 @@ MainWindow::MainWindow(QWidget *parent)
         if (!m_currentConv.isEmpty()) renderConversation(m_currentConv);
     });
 
-    setWindowIcon(makeAppIcon());
+    // 优先用资源里的多尺寸 ICO（qrc），拿不到再退回代码绘制
+    QIcon appIcon(QStringLiteral(":/app.ico"));
+    if (appIcon.isNull()) appIcon = makeAppIcon();
+    setWindowIcon(appIcon);
 
     QTimer::singleShot(0, this, &MainWindow::openLogin);
 }
@@ -263,7 +266,9 @@ void MainWindow::setupTray()
         QCoreApplication::quit();
     });
 
-    m_tray = new QSystemTrayIcon(makeAppIcon(32), this);
+    QIcon trayIcon(QStringLiteral(":/app.ico"));
+    if (trayIcon.isNull()) trayIcon = makeAppIcon(32);
+    m_tray = new QSystemTrayIcon(trayIcon, this);
     m_tray->setContextMenu(m_trayMenu);
     m_tray->setToolTip(QStringLiteral("TYChat"));
 

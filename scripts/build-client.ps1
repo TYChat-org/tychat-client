@@ -155,6 +155,19 @@ foreach ($h in $hFiles) {
 }
 if ($mocSources.Count -eq 0) { Write-Host '      (无需 moc 的头文件)' }
 
+# 资源文件（图标）：只有主程序需要，测试与 backend 都不加载 qrc
+if (-not $isTest -and -not $isBackend) {
+    $Rcc = Join-Path $QtDir 'bin\rcc.exe'
+    $qrcSrc = 'resources/resources.qrc'
+    if ((Test-Path $Rcc) -and (Test-Path $qrcSrc)) {
+        $qrcOut = "$ObjRel/qrc_resources.cpp"
+        & $Rcc $qrcSrc -o $qrcOut
+        if ($LASTEXITCODE -ne 0) { throw 'rcc 编译资源失败' }
+        $mocSources.Add($qrcOut)
+        Write-Host '      rcc resources.qrc'
+    }
+}
+
 # ---------------------------------------------------------------------------
 Write-Host '[3/5] 编译资源 ...' -ForegroundColor Cyan
 $resObj = "$ObjRel/app_res.o"
