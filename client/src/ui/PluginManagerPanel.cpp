@@ -206,8 +206,15 @@ void PluginManagerPanel::onSelectionChanged()
         return;
     }
 
+    QTableWidgetItem *firstItem = m_table->item(row, 0);
+    if (!firstItem) {
+        m_detail->clear();
+        updateButtons();
+        return;
+    }
+
     const QString dir = currentPluginDir();
-    const bool disabled = m_table->item(row, 0)->data(Qt::UserRole + 1).toBool();
+    const bool disabled = firstItem->data(Qt::UserRole + 1).toBool();
 
     QString html;
     html += QStringLiteral("<b>%1</b><br/>").arg(m_table->item(row, 0)->text().toHtmlEscaped());
@@ -240,9 +247,12 @@ void PluginManagerPanel::onSelectionChanged()
 
 void PluginManagerPanel::updateButtons()
 {
-    const bool hasSel = m_table->currentRow() >= 0;
-    const QString dir = currentPluginDir();
-    const bool disabled = hasSel && m_table->item(m_table->currentRow(), 0)->data(Qt::UserRole + 1).toBool();
+    const int row = m_table->currentRow();
+    QTableWidgetItem *item = (row >= 0) ? m_table->item(row, 0) : nullptr;
+
+    const bool hasSel = (item != nullptr);
+    const QString dir = hasSel ? item->data(Qt::UserRole).toString() : QString();
+    const bool disabled = hasSel && item->data(Qt::UserRole + 1).toBool();
     const bool builtin = dir.endsWith(QStringLiteral("ExPluginManager"), Qt::CaseInsensitive);
 
     m_toggleBtn->setEnabled(hasSel && !builtin);
