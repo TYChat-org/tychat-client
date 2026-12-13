@@ -4,6 +4,7 @@
 #include <QMainWindow>
 
 #include "core/NetClient.h"
+#include "core/PluginManager.h"
 
 class QListWidget;
 class QListWidgetItem;
@@ -13,6 +14,7 @@ class QLabel;
 class QPushButton;
 class QSystemTrayIcon;
 class QMenu;
+class QMenuBar;
 class QCloseEvent;
 
 namespace tychat {
@@ -55,6 +57,8 @@ private:
     void buildUi();
     void wireSignals();
     void setupTray();
+    void setupPluginMenu();
+    void refreshPluginMenu();
     void updateTrayUnread();
     void notifyNewMessage(const tychat::Message &msg);
     void refreshConversationList();
@@ -65,6 +69,8 @@ private:
 
     NetClient *m_net = nullptr;
     SessionStore *m_store = nullptr;
+    PluginManager *m_plugins = nullptr;
+    QMenu *m_serviceMenu = nullptr;
 
     QListWidget *m_convList = nullptr;
     QLabel *m_titleLabel = nullptr;

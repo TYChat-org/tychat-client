@@ -1,6 +1,10 @@
 #include "ui/MainWindow.h"
 
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QMenuBar>
+#include <QUrl>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QJsonObject>
@@ -114,9 +118,14 @@ MainWindow::MainWindow(QWidget *parent)
     m_store = new SessionStore(this);
     m_store->bindTo(m_net);
 
+    // 扫描插件：ExPlugin 目录随安装包创建，默认可能为空
+    m_plugins = new PluginManager(this);
+    m_plugins->scan(QCoreApplication::applicationDirPath());
+
     buildUi();
     wireSignals();
     setupTray();
+    setupPluginMenu();
 
     // 跟随系统深浅色切换
     connect(&Theme::instance(), &Theme::changed, this, [this] {
@@ -281,6 +290,52 @@ void MainWindow::setupTray()
     });
 
     m_tray->show();
+}
+
+void MainWindow::setupPluginMenu()
+{
+    QMenuBar *bar = menuBar();
+    if (!bar) return;
+
+    m_serviceMenu = bar->addMenu(QStringLiteral("服务"));
+    refreshPluginMenu();
+}
+
+void MainWindow::refreshPluginMenu()
+{
+    if (!m_serviceMenu) return;
+    m_serviceMenu->clear();
+
+    const PluginInfo server = m_plugins->findFirst(QStringLiteral("server"));
+
+    if (server.valid) {
+        const QString label = QStringLiteral("启动服务端（%1 %2）")
+                                  .arg(server.name, server.version);
+        m_serviceMenu->addAction(label, this, [this, server] {
+            QString err;
+            if (!m_plugins->launch(server, &err)) {
+                QMessageBox::warning(this, QStringLiteral("无法启动服务端"), err);
+                return;
+            }
+            setStatusText(QStringLiteral("已启动 %1，请查看弹出的服务端窗口").arg(server.name));
+        });
+
+        m_serviceMenu->addSeparator();
+        m_serviceMenu->addAction(QStringLiteral("插件目录：%1").arg(server.dir), this, [server] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(server.dir));
+        });
+    } else {
+        QAction *empty = m_serviceMenu->addAction(QStringLiteral("未安装服务端插件"));
+        empty->setEnabled(false);
+
+        m_serviceMenu->addSeparator();
+        const QString pluginDir = PluginManager::pluginDirOf(QCoreApplication::applicationDirPath());
+        QAction *openDir = m_serviceMenu->addAction(QStringLiteral("打开插件目录"));
+        connect(openDir, &QAction::triggered, this, [pluginDir] {
+            QDir().mkpath(pluginDir);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(pluginDir));
+        });
+    }
 }
 
 void MainWindow::updateTrayUnread()
