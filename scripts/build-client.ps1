@@ -35,6 +35,8 @@ param(
     [switch]$Clean,
     [switch]$Test,
     [switch]$Tool,
+    [ValidateSet('probe', 'filetest')]
+    [string]$ToolName = 'probe',
     [switch]$Backend
 )
 
@@ -92,8 +94,8 @@ if ($isBackend) {
     $title = '服务端启动器'
 } elseif ($isTool) {
     $scanDirs  = @('tools', 'src/core')
-    $fileFilter = @('probe.cpp')
-    $exeName   = 'tychat-probe.exe'
+    $fileFilter = @("$ToolName.cpp")
+    $exeName   = "tychat-$ToolName.exe"
     $libNames  = @('-lQt6Core', '-lQt6Network')
     $extraFlag = @()
     $defines = @(
@@ -102,7 +104,7 @@ if ($isBackend) {
     )
     $title = '探测工具'
 } elseif ($isTest) {
-    $scanDirs  = @('tests', 'src/core', 'src/ui')
+    $scanDirs  = @('tests', 'src/core', 'src/ui', 'src/xpr')
     $exeName   = 'tychat-tests.exe'
     $libNames  = @('-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network')
     $extraFlag = @()
