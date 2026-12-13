@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 
 #include <cstdio>
@@ -185,6 +186,84 @@ static void testNoExPluginDir()
     CHECK(!PluginManager::pluginDirExists(root));
 }
 
+static void testUiInjection()
+{
+    const QString root = makeRoot(QStringLiteral("ui"));
+
+    QJsonObject m = baseManifest(QStringLiteral("hub"));
+
+    QJsonArray menu;
+    {
+        QJsonObject i1;
+        i1.insert(QStringLiteral("label"), QStringLiteral("启动服务端"));
+        i1.insert(QStringLiteral("action"), QStringLiteral("launch"));
+        menu.append(i1);
+
+        QJsonObject i2;
+        i2.insert(QStringLiteral("label"), QStringLiteral("打开数据目录"));
+        i2.insert(QStringLiteral("action"), QStringLiteral("open"));
+        i2.insert(QStringLiteral("target"), QStringLiteral("%APPDATA%\\TYChat"));
+        menu.append(i2);
+    }
+
+    QJsonObject panel;
+    panel.insert(QStringLiteral("title"), QStringLiteral("服务端"));
+    panel.insert(QStringLiteral("file"), QStringLiteral("panel.html"));
+
+    QJsonObject ui;
+    ui.insert(QStringLiteral("menu"), menu);
+    ui.insert(QStringLiteral("panel"), panel);
+    m.insert(QStringLiteral("ui"), ui);
+
+    writePlugin(root, QStringLiteral("hub"), m);
+
+    // 创建 panel.html
+    QFile pf(root + QStringLiteral("/ExPlugin/hub/panel.html"));
+    pf.open(QIODevice::WriteOnly);
+    pf.write("<html><body>panel</body></html>");
+    pf.close();
+
+    PluginManager pm;
+    CHECK_EQ(pm.scan(root), 1);
+
+    const PluginInfo info = pm.findFirst(QStringLiteral("server"));
+    CHECK_EQ(info.menuItems.size(), 2);
+    CHECK_EQ(info.menuItems[0].label, QStringLiteral("启动服务端"));
+    CHECK_EQ(info.menuItems[0].action, QStringLiteral("launch"));
+    CHECK_EQ(info.menuItems[1].action, QStringLiteral("open"));
+    CHECK(info.menuItems[1].target.contains(QStringLiteral("TYChat")));
+
+    CHECK(info.panel.valid);
+    CHECK_EQ(info.panel.title, QStringLiteral("服务端"));
+    CHECK_EQ(info.panel.file, QStringLiteral("panel.html"));
+}
+
+static void testPanelMissing()
+{
+    const QString root = makeRoot(QStringLiteral("nopanel"));
+
+    QJsonObject m = baseManifest(QStringLiteral("hub"));
+    QJsonObject panel;
+    panel.insert(QStringLiteral("file"), QStringLiteral("nothere.html"));
+    QJsonObject ui;
+    ui.insert(QStringLiteral("panel"), panel);
+    m.insert(QStringLiteral("ui"), ui);
+
+    writePlugin(root, QStringLiteral("hub"), m);
+
+    PluginManager pm;
+    CHECK_EQ(pm.scan(root), 1);
+    // 面板文件不存在 → 面板无效，但插件本身仍可用
+    CHECK(!pm.findFirst(QStringLiteral("server")).panel.valid);
+}
+
+static void testExpandPath()
+{
+    const QString expanded = PluginManager::expandPath(QStringLiteral("%APPDATA%\\TYChat"));
+    CHECK(!expanded.contains(QStringLiteral("%APPDATA%")));
+    CHECK(expanded.contains(QStringLiteral("TYChat")));
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -195,6 +274,9 @@ int runPluginTests()
     testBadJson();
     testMultiplePlugins();
     testNoExPluginDir();
+    testUiInjection();
+    testPanelMissing();
+    testExpandPath();
 
     std::printf("[plugin] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

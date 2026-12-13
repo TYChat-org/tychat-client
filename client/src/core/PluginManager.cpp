@@ -3,10 +3,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QStringList>
 
 namespace tychat {
@@ -95,6 +97,50 @@ PluginInfo PluginManager::parseManifest(const QString &pluginDir, const QString 
     if (info.type.isEmpty()) return info;
     if (info.entry.isEmpty()) return info;
 
+    // ---- ui：菜单项 ----
+    const QJsonValue uiVal = o.value(QStringLiteral("ui"));
+    if (uiVal.isObject()) {
+        const QJsonObject ui = uiVal.toObject();
+
+        const QJsonValue menuVal = ui.value(QStringLiteral("menu"));
+        if (menuVal.isArray()) {
+            const QJsonArray arr = menuVal.toArray();
+            for (const QJsonValue &mv : arr) {
+                if (!mv.isObject()) continue;
+                const QJsonObject mo = mv.toObject();
+
+                PluginMenuItem item;
+                item.label = mo.value(QStringLiteral("label")).toString().trimmed();
+                item.action = mo.value(QStringLiteral("action")).toString().trimmed();
+                item.target = mo.value(QStringLiteral("target")).toString();
+
+                if (item.action.isEmpty()) item.action = QStringLiteral("launch");
+                if (item.label.isEmpty()) continue;
+                if (item.label.size() > 64) item.label = item.label.left(64);
+
+                info.menuItems.append(item);
+            }
+        }
+
+        // ---- ui：侧栏面板 ----
+        const QJsonValue panelVal = ui.value(QStringLiteral("panel"));
+        if (panelVal.isObject()) {
+            const QJsonObject po = panelVal.toObject();
+            const QString title = po.value(QStringLiteral("title")).toString().trimmed();
+            const QString file = po.value(QStringLiteral("file")).toString().trimmed();
+
+            if (!file.isEmpty()) {
+                const QString abs = QDir(pluginDir).absoluteFilePath(file);
+                if (QFileInfo::exists(abs) && QFileInfo(abs).isFile()) {
+                    info.panel.title = title.isEmpty() ? info.name : title;
+                    info.panel.file = file;
+                    info.panel.absPath = abs;
+                    info.panel.valid = true;
+                }
+            }
+        }
+    }
+
     // entry 必须是插件目录内真实存在的文件，防止清单被篡改成指向别处
     const QString entryAbs = QDir(pluginDir).absoluteFilePath(info.entry);
     const QString canonicalDir = QFileInfo(pluginDir).canonicalFilePath();
@@ -106,6 +152,38 @@ PluginInfo PluginManager::parseManifest(const QString &pluginDir, const QString 
 
     info.valid = true;
     return info;
+}
+
+QString PluginManager::expandPath(const QString &path)
+{
+    QString out = path;
+
+    struct Var { const char *name; QStandardPaths::StandardLocation loc; };
+    const Var vars[] = {
+        { "APPDATA",      QStandardPaths::AppDataLocation },
+        { "LOCALAPPDATA", QStandardPaths::AppLocalDataLocation },
+        { "PROGRAMFILES", QStandardPaths::ApplicationsLocation },
+        { "USERPROFILE",  QStandardPaths::HomeLocation },
+    };
+    Q_UNUSED(vars);
+
+    // 用环境变量直接替换，简单可靠
+    const QStringList names = {
+        QStringLiteral("APPDATA"),
+        QStringLiteral("LOCALAPPDATA"),
+        QStringLiteral("PROGRAMFILES"),
+        QStringLiteral("PROGRAMFILES(X86)"),
+        QStringLiteral("USERPROFILE"),
+        QStringLiteral("TEMP"),
+    };
+
+    for (const QString &n : names) {
+        const QString value = qEnvironmentVariable(n.toUtf8().constData());
+        if (value.isEmpty()) continue;
+        out.replace(QLatin1Char('%') + n + QLatin1Char('%'), value, Qt::CaseInsensitive);
+    }
+
+    return out;
 }
 
 bool PluginManager::hasType(const QString &type) const

@@ -7,6 +7,33 @@
 namespace tychat {
 
 /**
+ * 插件声明的菜单项。
+ *
+ * action 取值：
+ *   launch   启动插件的 entry（默认）
+ *   open     用系统默认程序打开 target（支持 %APPDATA% 等变量）
+ *   url      用浏览器打开 target
+ *   message  弹出提示框，target 是文本内容
+ */
+struct PluginMenuItem
+{
+    QString label;
+    QString action = QStringLiteral("launch");
+    QString target;
+};
+
+/**
+ * 插件声明的侧栏面板（HTML）。
+ */
+struct PluginPanel
+{
+    QString title;
+    QString file;      // 相对插件目录的 html 文件
+    QString absPath;   // 解析后的绝对路径
+    bool valid = false;
+};
+
+/**
  * 一个插件的元信息，对应 ExPlugin\<id>\plugin.json。
  */
 struct PluginInfo
@@ -20,6 +47,9 @@ struct PluginInfo
     QString author;
     QString dir;         // 插件目录绝对路径
     bool valid = false;
+
+    QList<PluginMenuItem> menuItems;
+    PluginPanel panel;
 };
 
 /**
@@ -28,8 +58,8 @@ struct PluginInfo
  * 主程序启动时扫描 <安装目录>\ExPlugin 下的每个子目录，
  * 读取并校验 plugin.json，把合法插件登记下来。
  *
- * 只做「发现」和「启动」，不加载插件代码到本进程，
- * 插件以独立进程运行，互不影响。
+ * 插件通过 plugin.json 的 ui 字段向主程序注入菜单项与侧栏面板，
+ * 主程序负责渲染；插件代码本身不会被加载进本进程。
  */
 class PluginManager : public QObject
 {
@@ -64,6 +94,9 @@ public:
      * @returns 是否成功启动
      */
     bool launch(const PluginInfo &info, QString *error = nullptr);
+
+    /** 展开 %APPDATA%、%LOCALAPPDATA%、%PROGRAMFILES%、%USERPROFILE% 等变量 */
+    static QString expandPath(const QString &path);
 
 signals:
     void scanned(int validCount);

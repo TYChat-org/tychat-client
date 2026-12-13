@@ -15,6 +15,7 @@ class QPushButton;
 class QSystemTrayIcon;
 class QMenu;
 class QMenuBar;
+class QTabWidget;
 class QCloseEvent;
 
 namespace tychat {
@@ -59,6 +60,8 @@ private:
     void setupTray();
     void setupPluginMenu();
     void refreshPluginMenu();
+    void runPluginMenuAction(const tychat::PluginInfo &plugin, const tychat::PluginMenuItem &item);
+    void setupPluginPanels();
     void updateTrayUnread();
     void notifyNewMessage(const tychat::Message &msg);
     void refreshConversationList();
@@ -71,6 +74,8 @@ private:
     SessionStore *m_store = nullptr;
     PluginManager *m_plugins = nullptr;
     QMenu *m_serviceMenu = nullptr;
+    QTabWidget *m_rightTabs = nullptr;
+    QListWidget *m_memberList = nullptr;
 
     QListWidget *m_convList = nullptr;
     QLabel *m_titleLabel = nullptr;
@@ -80,7 +85,6 @@ private:
     MessageBubbleDelegate *m_bubbleDelegate = nullptr;
     QPlainTextEdit *m_input = nullptr;
     QPushButton *m_sendBtn = nullptr;
-    QListWidget *m_memberList = nullptr;
     QLabel *m_statusLabel = nullptr;
 
     QString m_currentConv;

@@ -4,6 +4,8 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QMenuBar>
+#include <QTabWidget>
+#include <QTextBrowser>
 #include <QUrl>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -126,6 +128,7 @@ MainWindow::MainWindow(QWidget *parent)
     wireSignals();
     setupTray();
     setupPluginMenu();
+    setupPluginPanels();
 
     // 跟随系统深浅色切换
     connect(&Theme::instance(), &Theme::changed, this, [this] {
@@ -213,12 +216,14 @@ void MainWindow::buildUi()
     rightLayout->setContentsMargins(4, 10, 8, 8);
     rightLayout->setSpacing(6);
 
-    auto *memberTitle = new QLabel(QStringLiteral("在线成员"), rightPanel);
-    memberTitle->setProperty("role", "dim");
-    rightLayout->addWidget(memberTitle);
+    // 右栏做成标签页：第一个是成员列表，插件可以往里加自己的面板
+    m_rightTabs = new QTabWidget(rightPanel);
+    m_rightTabs->setDocumentMode(true);
 
-    m_memberList = new QListWidget(rightPanel);
-    rightLayout->addWidget(m_memberList, 1);
+    m_memberList = new QListWidget(m_rightTabs);
+    m_rightTabs->addTab(m_memberList, QStringLiteral("成员"));
+
+    rightLayout->addWidget(m_rightTabs, 1);
 
     splitter->addWidget(leftPanel);
     splitter->addWidget(centerPanel);
@@ -306,35 +311,115 @@ void MainWindow::refreshPluginMenu()
     if (!m_serviceMenu) return;
     m_serviceMenu->clear();
 
-    const PluginInfo server = m_plugins->findFirst(QStringLiteral("server"));
+    bool anyItem = false;
 
-    if (server.valid) {
-        const QString label = QStringLiteral("启动服务端（%1 %2）")
-                                  .arg(server.name, server.version);
-        m_serviceMenu->addAction(label, this, [this, server] {
-            QString err;
-            if (!m_plugins->launch(server, &err)) {
-                QMessageBox::warning(this, QStringLiteral("无法启动服务端"), err);
-                return;
+    for (const PluginInfo &p : m_plugins->plugins()) {
+        // 插件显式声明了 ui.menu 就用它
+        if (!p.menuItems.isEmpty()) {
+            for (const PluginMenuItem &item : p.menuItems) {
+                QAction *act = m_serviceMenu->addAction(item.label, this, [this, p, item] {
+                    runPluginMenuAction(p, item);
+                });
+                act->setToolTip(p.description.isEmpty() ? p.name : p.description);
             }
-            setStatusText(QStringLiteral("已启动 %1，请查看弹出的服务端窗口").arg(server.name));
-        });
+            m_serviceMenu->addSeparator();
+            anyItem = true;
+            continue;
+        }
 
-        m_serviceMenu->addSeparator();
-        m_serviceMenu->addAction(QStringLiteral("插件目录：%1").arg(server.dir), this, [server] {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(server.dir));
-        });
-    } else {
-        QAction *empty = m_serviceMenu->addAction(QStringLiteral("未安装服务端插件"));
+        // 没有声明 ui 时，按类型给一个默认入口
+        if (p.type == QLatin1String("server")) {
+            const QString label = QStringLiteral("启动服务端（%1 %2）").arg(p.name, p.version);
+            m_serviceMenu->addAction(label, this, [this, p] {
+                QString err;
+                if (!m_plugins->launch(p, &err)) {
+                    QMessageBox::warning(this, QStringLiteral("无法启动"), err);
+                    return;
+                }
+                setStatusText(QStringLiteral("已启动 %1").arg(p.name));
+            });
+            m_serviceMenu->addSeparator();
+            anyItem = true;
+        }
+    }
+
+    if (!anyItem) {
+        QAction *empty = m_serviceMenu->addAction(QStringLiteral("未安装插件"));
         empty->setEnabled(false);
-
         m_serviceMenu->addSeparator();
-        const QString pluginDir = PluginManager::pluginDirOf(QCoreApplication::applicationDirPath());
-        QAction *openDir = m_serviceMenu->addAction(QStringLiteral("打开插件目录"));
-        connect(openDir, &QAction::triggered, this, [pluginDir] {
-            QDir().mkpath(pluginDir);
-            QDesktopServices::openUrl(QUrl::fromLocalFile(pluginDir));
-        });
+    }
+
+    // 总是提供「打开插件目录」，方便手动管理
+    const QString pluginDir = PluginManager::pluginDirOf(QCoreApplication::applicationDirPath());
+    QAction *openDir = m_serviceMenu->addAction(QStringLiteral("打开插件目录"));
+    connect(openDir, &QAction::triggered, this, [pluginDir] {
+        QDir().mkpath(pluginDir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(pluginDir));
+    });
+}
+
+void MainWindow::runPluginMenuAction(const PluginInfo &plugin, const PluginMenuItem &item)
+{
+    const QString action = item.action.toLower();
+
+    if (action == QLatin1String("launch")) {
+        QString err;
+        if (!m_plugins->launch(plugin, &err)) {
+            QMessageBox::warning(this, QStringLiteral("无法启动插件"), err);
+            return;
+        }
+        setStatusText(QStringLiteral("已启动 %1，请查看弹出的窗口").arg(plugin.name));
+        return;
+    }
+
+    if (action == QLatin1String("open")) {
+        const QString path = PluginManager::expandPath(item.target);
+        if (path.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("打开失败"), QStringLiteral("插件未指定 target"));
+            return;
+        }
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        return;
+    }
+
+    if (action == QLatin1String("url")) {
+        QDesktopServices::openUrl(QUrl(item.target));
+        return;
+    }
+
+    if (action == QLatin1String("message")) {
+        QMessageBox::information(this, plugin.name, item.target);
+        return;
+    }
+
+    setStatusText(QStringLiteral("未知的插件动作：%1").arg(item.action));
+}
+
+void MainWindow::setupPluginPanels()
+{
+    if (!m_rightTabs) return;
+
+    // 清掉旧的插件标签（保留第一个「成员」）
+    while (m_rightTabs->count() > 1) {
+        QWidget *w = m_rightTabs->widget(1);
+        m_rightTabs->removeTab(1);
+        delete w;
+    }
+
+    for (const PluginInfo &p : m_plugins->plugins()) {
+        if (!p.panel.valid) continue;
+
+        QFile f(p.panel.absPath);
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        const QByteArray html = f.read(512 * 1024);
+        f.close();
+
+        auto *view = new QTextBrowser(m_rightTabs);
+        view->setOpenExternalLinks(true);
+        view->setHtml(QString::fromUtf8(html));
+
+        m_rightTabs->addTab(view, p.panel.title.left(12));
     }
 }
 
