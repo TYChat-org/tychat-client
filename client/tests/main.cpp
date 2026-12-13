@@ -9,6 +9,7 @@ int runNetclientTests();
 int runDiscoveryTests();
 int runSessionTests();
 int runPluginTests();
+int runFileClientTests();
 int runRenderTests();
 
 int main(int argc, char **argv)
@@ -28,6 +29,7 @@ int main(int argc, char **argv)
     failures += runDiscoveryTests();
     failures += runSessionTests();
     failures += runPluginTests();
+    failures += runFileClientTests();
     failures += runRenderTests();
 
     std::printf("\n=== 总计失败 %d 项 ===\n", failures);
