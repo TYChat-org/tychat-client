@@ -131,7 +131,8 @@ $hFiles   = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 foreach ($dir in $scanDirs) {
     if (-not (Test-Path $dir)) { throw "源目录不存在: $dir" }
     Get-ChildItem -Path $dir -Recurse -Filter '*.cpp' | ForEach-Object {
-        if ($fileFilter -and ($fileFilter -notcontains $_.Name)) { return }
+        # 文件名过滤只作用于 tools/（那里有 probe.cpp 和 backend.cpp 两个 main）
+        if ($dir -eq 'tools' -and $fileFilter -and ($fileFilter -notcontains $_.Name)) { return }
         $cppFiles.Add($_)
     }
     Get-ChildItem -Path $dir -Recurse -Filter '*.h'   | ForEach-Object { $hFiles.Add($_) }
