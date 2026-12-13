@@ -1,0 +1,52 @@
+#pragma once
+
+#include <QAbstractListModel>
+#include <QVector>
+
+#include "core/SessionStore.h"
+
+namespace tychat {
+
+/**
+ * 某个会话的消息列表模型。
+ * 持有消息副本，避免与 SessionStore 的生命周期耦合。
+ */
+class MessageModel : public QAbstractListModel
+{
+    Q_OBJECT
+
+public:
+    enum Role {
+        IdRole = Qt::UserRole + 1,
+        TextRole,
+        SenderRole,
+        MetaRole,   // "张三 · 09:41"
+        MineRole,
+        StatusRole,
+        SeqRole,
+    };
+    Q_ENUM(Role)
+
+    explicit MessageModel(QObject *parent = nullptr);
+
+    /** 整体替换（切换会话时） */
+    void setMessages(const QVector<Message> &msgs);
+
+    /** 追加一条（已存在同 id 则忽略） */
+    bool appendMessage(const Message &msg);
+
+    /** 重新从来源拉取全部（状态变化时用） */
+    void reset();
+
+    void clear();
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+
+private:
+    QString metaText(const Message &m) const;
+
+    QVector<Message> m_msgs;
+};
+
+} // namespace tychat

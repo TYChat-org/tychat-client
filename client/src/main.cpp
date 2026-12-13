@@ -13,7 +13,7 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(QStringLiteral("TYChat"));
     QApplication::setApplicationVersion(QStringLiteral(TYCHAT_VERSION));
 
-    MainWindow window;
+    tychat::MainWindow window;
     window.show();
 
     return app.exec();

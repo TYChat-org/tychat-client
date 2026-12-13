@@ -71,10 +71,10 @@ if (MSVC)
     target_compile_options(tychat PRIVATE /W4 /utf-8)
 else()
     target_compile_options(tychat PRIVATE -Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8)
-    # 静态链接 libgcc/libstdc++/winpthread，减少三个运行时 DLL
-    target_link_options(tychat PRIVATE
-        -static-libgcc -static-libstdc++ -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive
-    )
+    # ⚠️ 不要加 -static-libgcc / -static-libstdc++：
+    #    Qt6 的 DLL 依赖动态 libstdc++-6.dll，若主程序静态链接，会出现两套 STL 运行时，
+    #    跨 DLL 边界时堆被破坏（实测 STATUS_HEAP_CORRUPTION / ACCESS_VIOLATION）。
+    #    运行时依赖 libstdc++-6.dll / libgcc_s_seh-1.dll / libwinpthread-1.dll，由打包步骤带上。
 endif()
 
 set_target_properties(tychat PROPERTIES

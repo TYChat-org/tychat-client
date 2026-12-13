@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-    编译 TYChat Qt 客户端。
+    编译 TYChat Qt 客户端（或协议层测试程序）。
 
 .DESCRIPTION
     为什么不用 CMake / mingw32-make：
@@ -22,17 +22,24 @@
 .PARAMETER Clean
     先清空构建目录。
 
+.PARAMETER Test
+    只编译协议层单元测试（tests/ + src/core/），产出 tychat-tests.exe。
+
 .EXAMPLE
     pwsh -NoProfile -File scripts\build-client.ps1 -Clean
+    pwsh -NoProfile -File scripts\build-client.ps1 -Test
 #>
 param(
     [string]$QtDir    = 'D:\Qt\6.8.3\mingw_64',
     [string]$MingwDir = 'D:\Qt\Tools\mingw1310_64',
-    [switch]$Clean
+    [switch]$Clean,
+    [switch]$Test
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
+
+$isTest = [bool]$Test
 
 # ---------------------------------------------------------------------------
 # 工具链
@@ -53,7 +60,7 @@ if (-not (Test-Path $ClientDir)) { throw "找不到客户端目录: $ClientDir" 
 Set-Location $ClientDir
 
 $BuildRel = '../build/client'
-$ObjRel   = '../build/client/obj'
+$ObjRel   = if ($isTest) { '../build/client/obj-test' } else { '../build/client/obj' }
 $BinRel   = '../build/client/bin'
 
 if ($Clean -and (Test-Path $BuildRel)) {
@@ -66,10 +73,41 @@ function Get-RelPath([string]$AbsPath) {
 }
 
 # ---------------------------------------------------------------------------
-Write-Host '[1/5] 扫描源文件 ...' -ForegroundColor Cyan
-$cppFiles = @(Get-ChildItem -Path 'src' -Recurse -Filter '*.cpp' | Sort-Object FullName)
-$hFiles   = @(Get-ChildItem -Path 'src' -Recurse -Filter '*.h'   | Sort-Object FullName)
-if ($cppFiles.Count -eq 0) { throw '在 client\src 下没有找到 .cpp 源文件' }
+# 模式相关配置
+# ---------------------------------------------------------------------------
+if ($isTest) {
+    $scanDirs  = @('tests', 'src/core', 'src/ui')
+    $exeName   = 'tychat-tests.exe'
+    $libNames  = @('-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network')
+    $extraFlag = @()
+    $defines = @(
+        '-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG',
+        '-DQT_CORE_LIB', '-DQT_GUI_LIB', '-DQT_WIDGETS_LIB', '-DQT_NETWORK_LIB'
+    )
+    $title = '单元与渲染测试'
+} else {
+    $scanDirs  = @('src')
+    $exeName   = 'tychat.exe'
+    $libNames  = @('-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network')
+    $extraFlag = @('-mwindows')
+    $defines = @(
+        '-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG',
+        '-DQT_CORE_LIB', '-DQT_GUI_LIB', '-DQT_WIDGETS_LIB', '-DQT_NETWORK_LIB'
+    )
+    $title = '客户端'
+}
+$defines += '-DTYCHAT_VERSION="0.1.0"'
+
+# ---------------------------------------------------------------------------
+Write-Host "[1/5] 扫描源文件 ...（$title）" -ForegroundColor Cyan
+$cppFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+$hFiles   = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+foreach ($dir in $scanDirs) {
+    if (-not (Test-Path $dir)) { throw "源目录不存在: $dir" }
+    Get-ChildItem -Path $dir -Recurse -Filter '*.cpp' | ForEach-Object { $cppFiles.Add($_) }
+    Get-ChildItem -Path $dir -Recurse -Filter '*.h'   | ForEach-Object { $hFiles.Add($_) }
+}
+if ($cppFiles.Count -eq 0) { throw "没有找到 .cpp 源文件" }
 Write-Host "      C++ 源文件: $($cppFiles.Count) 个，头文件: $($hFiles.Count) 个"
 
 # ---------------------------------------------------------------------------
@@ -90,17 +128,18 @@ if ($mocSources.Count -eq 0) { Write-Host '      (无需 moc 的头文件)' }
 # ---------------------------------------------------------------------------
 Write-Host '[3/5] 编译资源 ...' -ForegroundColor Cyan
 $resObj = "$ObjRel/app_res.o"
-& $Windres -I 'resources' 'resources/app.rc' -o $resObj
-if ($LASTEXITCODE -ne 0) { throw 'windres 失败' }
+if ($isTest) {
+    # 测试程序不需要 Windows 资源
+    $resObj = $null
+    Write-Host '      (测试模式跳过)'
+} else {
+    & $Windres -I 'resources' 'resources/app.rc' -o $resObj
+    if ($LASTEXITCODE -ne 0) { throw 'windres 失败' }
+}
 
 # ---------------------------------------------------------------------------
 Write-Host '[4/5] 编译 ...' -ForegroundColor Cyan
 $qtInclude = (Join-Path $QtDir 'include').Replace('\', '/')
-$defines = @(
-    '-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG',
-    '-DQT_CORE_LIB', '-DQT_GUI_LIB', '-DQT_WIDGETS_LIB', '-DQT_NETWORK_LIB',
-    '-DTYCHAT_VERSION="0.1.0"'
-)
 $includes = @(
     '-Isrc',
     "-I$ObjRel",
@@ -123,17 +162,13 @@ foreach ($src in $allCpp) {
     if ($LASTEXITCODE -ne 0) { throw "编译失败: $src" }
     $objects.Add($obj)
 }
-$objects.Add($resObj)
+if ($resObj) { $objects.Add($resObj) }
 
 # ---------------------------------------------------------------------------
 Write-Host '[5/5] 链接 ...' -ForegroundColor Cyan
-$exe   = "$BinRel/tychat.exe"
+$exe    = "$BinRel/$exeName"
 $libDir = (Join-Path $QtDir 'lib').Replace('\', '/')
-$libs = @(
-    '-L', $libDir,
-    '-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network',
-    '-static-libgcc', '-static-libstdc++', '-mwindows'
-)
+$libs   = @('-L', $libDir) + $libNames + $extraFlag
 & $Gpp $objects.ToArray() '-o' $exe @libs
 if ($LASTEXITCODE -ne 0) { throw '链接失败' }
 

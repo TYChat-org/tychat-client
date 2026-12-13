@@ -1,13 +1,26 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QMainWindow>
 
+#include "core/NetClient.h"
+
+class QListWidget;
+class QListWidgetItem;
+class QListView;
+class QPlainTextEdit;
 class QLabel;
+class QPushButton;
+
+namespace tychat {
+
+class MessageBubbleDelegate;
+class MessageModel;
+class SessionStore;
+struct Message;
 
 /**
- * TYChat 主窗口。
- *
- * M0 阶段仅作为构建脚手架的最小可运行窗口；M3 会替换为完整的三栏聊天布局。
+ * 主窗口：左会话列表 / 中消息气泡 / 右成员列表。
  */
 class MainWindow : public QMainWindow
 {
@@ -17,8 +30,47 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
-private:
-    void buildPlaceholderUi();
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
-    QLabel *m_placeholder = nullptr;
+private slots:
+    void openLogin();
+    void onReady();
+    void onAuthFailed(int code, const QString &message);
+    void onStateChanged(NetClient::State state);
+    void onServerError(int code, const QString &message);
+    void onConversationAdded(const QString &id);
+    void onConversationUpdated(const QString &id);
+    void onMessageAppended(const QString &channel, const tychat::Message &msg);
+    void onPresenceUpdated(const QJsonArray &users);
+    void onConversationClicked();
+    void onMemberClicked(QListWidgetItem *item);
+    void sendCurrent();
+
+private:
+    void buildUi();
+    void wireSignals();
+    void refreshConversationList();
+    void selectConversation(const QString &id);
+    void renderConversation(const QString &id);
+    void refreshMemberList(const QJsonArray &users);
+    void setStatusText(const QString &text);
+
+    NetClient *m_net = nullptr;
+    SessionStore *m_store = nullptr;
+
+    QListWidget *m_convList = nullptr;
+    QLabel *m_titleLabel = nullptr;
+    QLabel *m_subtitleLabel = nullptr;
+    QListView *m_chatView = nullptr;
+    MessageModel *m_chatModel = nullptr;
+    MessageBubbleDelegate *m_bubbleDelegate = nullptr;
+    QPlainTextEdit *m_input = nullptr;
+    QPushButton *m_sendBtn = nullptr;
+    QListWidget *m_memberList = nullptr;
+    QLabel *m_statusLabel = nullptr;
+
+    QString m_currentConv;
 };
+
+} // namespace tychat

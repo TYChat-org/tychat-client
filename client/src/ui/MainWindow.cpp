@@ -1,56 +1,468 @@
 #include "ui/MainWindow.h"
 
-#include <QFont>
+#include <QDateTime>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QKeyEvent>
 #include <QLabel>
-#include <QScreen>
-#include <QStatusBar>
+#include <QListView>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPixmap>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollBar>
+#include <QSplitter>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+
+#include "core/Protocol.h"
+#include "core/SessionStore.h"
+#include "ui/LoginDialog.h"
+#include "ui/MessageBubbleDelegate.h"
+#include "ui/MessageModel.h"
+
+namespace tychat {
+
+namespace {
+
+/** 在线状态圆点 */
+QIcon makeDot(bool online)
+{
+    QPixmap pm(12, 12);
+    pm.fill(Qt::transparent);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(online ? QColor(0x22, 0xc5, 0x5e) : QColor(0xc7, 0xcb, 0xd1));
+    p.drawEllipse(2, 2, 8, 8);
+    p.end();
+
+    return QIcon(pm);
+}
+
+/** 视口宽度变化时重新计算气泡高度 */
+class BubbleListView : public QListView
+{
+public:
+    explicit BubbleListView(QWidget *parent = nullptr)
+        : QListView(parent)
+    {
+        setResizeMode(QListView::Adjust);
+        setUniformItemSizes(false);
+        setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setSelectionMode(QAbstractItemView::NoSelection);
+        setFocusPolicy(Qt::NoFocus);
+        setSpacing(0);
+        setContentsMargins(0, 0, 0, 0);
+        setFrameShape(QFrame::NoFrame);
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QListView::resizeEvent(event);
+        scheduleDelayedItemsLayout();
+    }
+};
+
+} // namespace
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     setWindowTitle(QStringLiteral("TYChat"));
-    setMinimumSize(720, 480);
-    resize(960, 640);
+    setMinimumSize(880, 560);
+    resize(1080, 720);
 
-    buildPlaceholderUi();
+    m_net = new NetClient(this);
+    m_store = new SessionStore(this);
+    m_store->bindTo(m_net);
 
-    // 居中到主屏
-    if (QScreen *screen = QGuiApplication::primaryScreen()) {
-        const QRect avail = screen->availableGeometry();
-        move(avail.center() - rect().center());
-    }
+    buildUi();
+    wireSignals();
 
-    statusBar()->showMessage(QStringLiteral("骨架就绪 · 等待接入网络层"));
+    QTimer::singleShot(0, this, &MainWindow::openLogin);
 }
 
 MainWindow::~MainWindow() = default;
 
-void MainWindow::buildPlaceholderUi()
+// ---------------------------------------------------------------------------
+// 界面
+// ---------------------------------------------------------------------------
+
+void MainWindow::buildUi()
 {
-    auto *central = new QWidget(this);
-    auto *layout = new QVBoxLayout(central);
-    layout->setContentsMargins(0, 0, 0, 0);
+    setStyleSheet(QStringLiteral(R"(
+        QListWidget { border: none; outline: none; background: #f7f8fa; }
+        QListWidget::item { padding: 8px 12px; border-radius: 6px; }
+        QListWidget::item:selected { background: #e3ecfd; color: #1a56db; }
+        QListView { background: #ffffff; border: none; }
+        QPlainTextEdit { border: 1px solid #dfe3e8; border-radius: 8px; padding: 8px; }
+        QPushButton { padding: 6px 16px; border-radius: 6px; }
+    )"));
 
-    m_placeholder = new QLabel(central);
-    m_placeholder->setAlignment(Qt::AlignCenter);
-    m_placeholder->setTextFormat(Qt::RichText);
-    m_placeholder->setText(
-        QStringLiteral(
-            "<div style='color:#8a8f98; font-size:13px;'>构建脚手架验证页</div>"
-            "<div style='color:#dcdfe4; font-size:28px; font-weight:600; margin-top:8px;'>"
-            "TYChat %1</div>"
-            "<div style='color:#5c6370; font-size:12px; margin-top:10px;'>"
-            "Qt %2 · %3</div>")
-            .arg(QCoreApplication::applicationVersion(),
-                 QString::fromLatin1(qVersion()),
-                 QStringLiteral("M0 阶段")));
+    auto *splitter = new QSplitter(Qt::Horizontal, this);
 
-    QFont f = m_placeholder->font();
-    f.setFamily(QStringLiteral("Microsoft YaHei UI"));
-    m_placeholder->setFont(f);
+    // ---- 左：会话 ----
+    auto *leftPanel = new QWidget(splitter);
+    auto *leftLayout = new QVBoxLayout(leftPanel);
+    leftLayout->setContentsMargins(8, 10, 4, 8);
+    leftLayout->setSpacing(6);
 
-    layout->addWidget(m_placeholder);
-    setCentralWidget(central);
+    auto *brand = new QLabel(QStringLiteral("TYChat"), leftPanel);
+    brand->setStyleSheet(QStringLiteral("font-size:15px; font-weight:600; padding-left:6px;"));
+    leftLayout->addWidget(brand);
+
+    m_convList = new QListWidget(leftPanel);
+    leftLayout->addWidget(m_convList, 1);
+
+    m_statusLabel = new QLabel(QStringLiteral("未连接"), leftPanel);
+    m_statusLabel->setStyleSheet(QStringLiteral("color:#8a8f98; font-size:11px; padding-left:6px;"));
+    leftLayout->addWidget(m_statusLabel);
+
+    // ---- 中：消息 ----
+    auto *centerPanel = new QWidget(splitter);
+    auto *centerLayout = new QVBoxLayout(centerPanel);
+    centerLayout->setContentsMargins(10, 10, 10, 10);
+    centerLayout->setSpacing(8);
+
+    auto *header = new QHBoxLayout();
+    m_titleLabel = new QLabel(QStringLiteral("未选择会话"), centerPanel);
+    m_titleLabel->setStyleSheet(QStringLiteral("font-size:16px; font-weight:600;"));
+    m_subtitleLabel = new QLabel(centerPanel);
+    m_subtitleLabel->setStyleSheet(QStringLiteral("color:#8a8f98; font-size:12px;"));
+    header->addWidget(m_titleLabel);
+    header->addWidget(m_subtitleLabel);
+    header->addStretch();
+    centerLayout->addLayout(header);
+
+    m_chatModel = new MessageModel(this);
+    m_bubbleDelegate = new MessageBubbleDelegate(this);
+
+    m_chatView = new BubbleListView(centerPanel);
+    m_chatView->setModel(m_chatModel);
+    m_chatView->setItemDelegate(m_bubbleDelegate);
+    centerLayout->addWidget(m_chatView, 1);
+
+    auto *inputRow = new QHBoxLayout();
+    m_input = new QPlainTextEdit(centerPanel);
+    m_input->setPlaceholderText(QStringLiteral("输入消息，Enter 发送，Shift+Enter 换行"));
+    m_input->setMaximumHeight(88);
+    m_input->installEventFilter(this);
+    m_sendBtn = new QPushButton(QStringLiteral("发送"), centerPanel);
+    m_sendBtn->setMinimumWidth(80);
+    inputRow->addWidget(m_input, 1);
+    inputRow->addWidget(m_sendBtn, 0, Qt::AlignBottom);
+    centerLayout->addLayout(inputRow);
+
+    // ---- 右：成员 ----
+    auto *rightPanel = new QWidget(splitter);
+    auto *rightLayout = new QVBoxLayout(rightPanel);
+    rightLayout->setContentsMargins(4, 10, 8, 8);
+    rightLayout->setSpacing(6);
+
+    auto *memberTitle = new QLabel(QStringLiteral("在线成员"), rightPanel);
+    memberTitle->setStyleSheet(QStringLiteral("color:#8a8f98; font-size:11px; padding-left:6px;"));
+    rightLayout->addWidget(memberTitle);
+
+    m_memberList = new QListWidget(rightPanel);
+    rightLayout->addWidget(m_memberList, 1);
+
+    splitter->addWidget(leftPanel);
+    splitter->addWidget(centerPanel);
+    splitter->addWidget(rightPanel);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setStretchFactor(2, 0);
+    splitter->setSizes({220, 640, 180});
+
+    setCentralWidget(splitter);
 }
+
+void MainWindow::wireSignals()
+{
+    connect(m_net, &NetClient::ready, this, &MainWindow::onReady);
+    connect(m_net, &NetClient::authFailed, this, &MainWindow::onAuthFailed);
+    connect(m_net, &NetClient::serverError, this, &MainWindow::onServerError);
+    connect(m_net, &NetClient::stateChanged, this, &MainWindow::onStateChanged);
+    connect(m_net, &NetClient::presenceUpdated, this, &MainWindow::onPresenceUpdated);
+
+    connect(m_store, &SessionStore::conversationAdded, this, &MainWindow::onConversationAdded);
+    connect(m_store, &SessionStore::conversationUpdated, this, &MainWindow::onConversationUpdated);
+    connect(m_store, &SessionStore::messageAppended, this, &MainWindow::onMessageAppended);
+
+    connect(m_convList, &QListWidget::itemClicked, this, &MainWindow::onConversationClicked);
+    connect(m_memberList, &QListWidget::itemClicked, this, &MainWindow::onMemberClicked);
+    connect(m_sendBtn, &QPushButton::clicked, this, &MainWindow::sendCurrent);
+}
+
+// ---------------------------------------------------------------------------
+// 登录
+// ---------------------------------------------------------------------------
+
+void MainWindow::openLogin()
+{
+    LoginDialog dlg(this);
+    QTimer::singleShot(120, &dlg, [&dlg] { dlg.startDiscovery(); });
+
+    if (dlg.exec() != QDialog::Accepted) {
+        if (!m_net->isReady()) close();
+        return;
+    }
+
+    setStatusText(QStringLiteral("正在连接 %1:%2 …").arg(dlg.host()).arg(dlg.port()));
+    m_net->connectToHost(dlg.host(), dlg.port(), dlg.invite(), dlg.nickname());
+}
+
+void MainWindow::onReady()
+{
+    setStatusText(QStringLiteral("已连接 · %1").arg(m_net->userName()));
+    setWindowTitle(QStringLiteral("TYChat — %1").arg(m_net->userName()));
+
+    if (!m_store->hasConversation(QStringLiteral("#general"))) {
+        m_store->ensureConversation(QStringLiteral("#general"), QStringLiteral("general"));
+    }
+    refreshConversationList();
+
+    if (m_currentConv.isEmpty() && m_convList->count() > 0) {
+        m_convList->setCurrentRow(0);
+        onConversationClicked();
+    }
+}
+
+void MainWindow::onAuthFailed(int code, const QString &message)
+{
+    setStatusText(QStringLiteral("鉴权失败: %1").arg(message));
+    QMessageBox::warning(this, QStringLiteral("无法登录"),
+                         QStringLiteral("邀请码或账号有误：%1\n\n（错误码 %2）").arg(message).arg(code));
+    QTimer::singleShot(0, this, &MainWindow::openLogin);
+}
+
+void MainWindow::onServerError(int code, const QString &message)
+{
+    Q_UNUSED(code);
+    setStatusText(QStringLiteral("服务器错误: %1").arg(message));
+}
+
+void MainWindow::onStateChanged(NetClient::State state)
+{
+    switch (state) {
+    case NetClient::State::Connecting:
+        setStatusText(QStringLiteral("连接中…"));
+        break;
+    case NetClient::State::Handshaking:
+        setStatusText(QStringLiteral("握手中…"));
+        break;
+    case NetClient::State::Authenticating:
+        setStatusText(QStringLiteral("鉴权中…"));
+        break;
+    case NetClient::State::Reconnecting:
+        setStatusText(QStringLiteral("连接中断，正在重连…"));
+        break;
+    case NetClient::State::Closed:
+        setStatusText(QStringLiteral("已断开"));
+        break;
+    default:
+        break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 会话与消息
+// ---------------------------------------------------------------------------
+
+void MainWindow::refreshConversationList()
+{
+    const QString keep = m_currentConv;
+    m_convList->clear();
+
+    const QStringList ids = m_store->conversationIds();
+    for (const QString &id : ids) {
+        const Conversation *conv = m_store->conversation(id);
+        if (!conv) continue;
+
+        QString label = conv->title;
+        if (conv->unread > 0) label += QStringLiteral("   (%1)").arg(conv->unread);
+
+        auto *item = new QListWidgetItem(label, m_convList);
+        item->setData(Qt::UserRole, id);
+        if (id == keep) m_convList->setCurrentItem(item);
+    }
+}
+
+void MainWindow::onConversationAdded(const QString &id)
+{
+    Q_UNUSED(id);
+    refreshConversationList();
+}
+
+void MainWindow::onConversationUpdated(const QString &id)
+{
+    for (int i = 0; i < m_convList->count(); ++i) {
+        QListWidgetItem *item = m_convList->item(i);
+        if (item->data(Qt::UserRole).toString() != id) continue;
+
+        const Conversation *conv = m_store->conversation(id);
+        if (!conv) return;
+        QString label = conv->title;
+        if (conv->unread > 0) label += QStringLiteral("   (%1)").arg(conv->unread);
+        item->setText(label);
+        return;
+    }
+}
+
+void MainWindow::onConversationClicked()
+{
+    QListWidgetItem *item = m_convList->currentItem();
+    if (!item) return;
+
+    const QString id = item->data(Qt::UserRole).toString();
+    if (id.isEmpty()) return;
+
+    selectConversation(id);
+}
+
+void MainWindow::selectConversation(const QString &id)
+{
+    for (int i = 0; i < m_convList->count(); ++i) {
+        if (m_convList->item(i)->data(Qt::UserRole).toString() == id) {
+            m_convList->setCurrentRow(i);
+            break;
+        }
+    }
+
+    m_currentConv = id;
+    m_store->markRead(id);
+    renderConversation(id);
+}
+
+void MainWindow::onMemberClicked(QListWidgetItem *item)
+{
+    if (!item || !m_net->isReady()) return;
+
+    const QString peerId = item->data(Qt::UserRole).toString();
+    if (peerId.isEmpty() || peerId == m_net->userId()) return;
+
+    const QString channel = m_store->ensureDmWith(m_net->userId(), peerId);
+    refreshConversationList();
+    selectConversation(channel);
+}
+
+void MainWindow::renderConversation(const QString &id)
+{
+    const Conversation *conv = m_store->conversation(id);
+    if (!conv) return;
+
+    m_titleLabel->setText(conv->dm ? QStringLiteral("%1（私聊）").arg(conv->title) : conv->title);
+    m_subtitleLabel->setText(QStringLiteral("%1 条消息").arg(conv->messages.size()));
+
+    m_chatModel->setMessages(conv->messages);
+    m_chatView->scrollToBottom();
+}
+
+void MainWindow::onMessageAppended(const QString &channel, const Message &msg)
+{
+    Q_UNUSED(msg);
+
+    if (channel != m_currentConv) {
+        onConversationUpdated(channel);
+        return;
+    }
+
+    const Conversation *conv = m_store->conversation(channel);
+    if (!conv) return;
+
+    m_chatModel->setMessages(conv->messages);
+    m_subtitleLabel->setText(QStringLiteral("%1 条消息").arg(conv->messages.size()));
+    m_chatView->scrollToBottom();
+}
+
+// ---------------------------------------------------------------------------
+// 发送
+// ---------------------------------------------------------------------------
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_input && event->type() == QEvent::KeyPress) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) &&
+            !(ke->modifiers() & Qt::ShiftModifier)) {
+            sendCurrent();
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::sendCurrent()
+{
+    if (m_currentConv.isEmpty()) {
+        setStatusText(QStringLiteral("请先选择一个会话"));
+        return;
+    }
+
+    const QString text = m_input->toPlainText().trimmed();
+    if (text.isEmpty()) return;
+
+    const QString id = m_net->sendMessage(m_currentConv, text);
+    if (id.isEmpty()) {
+        setStatusText(QStringLiteral("发送失败：连接未就绪"));
+        return;
+    }
+
+    m_store->appendLocal(m_currentConv, id, text, m_net->userId());
+    m_input->clear();
+}
+
+// ---------------------------------------------------------------------------
+// 状态
+// ---------------------------------------------------------------------------
+
+void MainWindow::onPresenceUpdated(const QJsonArray &users)
+{
+    refreshMemberList(users);
+}
+
+void MainWindow::refreshMemberList(const QJsonArray &users)
+{
+    const QString selfId = m_net->userId();
+
+    m_memberList->clear();
+    int online = 0;
+
+    for (const QJsonValue &v : users) {
+        if (!v.isObject()) continue;
+        const QJsonObject o = v.toObject();
+
+        const QString id = o.value(QStringLiteral("id")).toString();
+        if (id.isEmpty()) continue;
+
+        const QString name = o.value(QStringLiteral("name")).toString();
+        const bool isOn = o.value(QStringLiteral("online")).toBool(true);
+        if (isOn) ++online;
+
+        QString label = name.isEmpty() ? id : name;
+        if (id == selfId) label += QStringLiteral("（我）");
+
+        auto *item = new QListWidgetItem(makeDot(isOn), label, m_memberList);
+        item->setData(Qt::UserRole, id);
+        item->setToolTip(id == selfId ? QStringLiteral("这是你自己")
+                                      : QStringLiteral("点击打开与 %1 的私聊").arg(label));
+    }
+
+    m_subtitleLabel->setText(QStringLiteral("在线 %1 人").arg(online));
+}
+
+void MainWindow::setStatusText(const QString &text)
+{
+    m_statusLabel->setText(text);
+}
+
+} // namespace tychat

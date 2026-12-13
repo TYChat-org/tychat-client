@@ -1,0 +1,33 @@
+// 测试总入口：汇总各个测试套件。
+
+#include <QApplication>
+#include <QDateTime>
+#include <cstdio>
+
+int runProtocolTests();
+int runNetclientTests();
+int runDiscoveryTests();
+int runSessionTests();
+int runRenderTests();
+
+int main(int argc, char **argv)
+{
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+
+    // 渲染测试需要 GUI 平台；无头环境用 offscreen
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    }
+
+    QApplication app(argc, argv);
+
+    int failures = 0;
+    failures += runProtocolTests();
+    failures += runNetclientTests();
+    failures += runDiscoveryTests();
+    failures += runSessionTests();
+    failures += runRenderTests();
+
+    std::printf("\n=== 总计失败 %d 项 ===\n", failures);
+    return failures == 0 ? 0 : 1;
+}
