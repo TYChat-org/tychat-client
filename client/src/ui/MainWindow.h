@@ -11,6 +11,9 @@ class QListView;
 class QPlainTextEdit;
 class QLabel;
 class QPushButton;
+class QSystemTrayIcon;
+class QMenu;
+class QCloseEvent;
 
 namespace tychat {
 
@@ -32,6 +35,7 @@ public:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     void openLogin();
@@ -50,6 +54,9 @@ private slots:
 private:
     void buildUi();
     void wireSignals();
+    void setupTray();
+    void updateTrayUnread();
+    void notifyNewMessage(const tychat::Message &msg);
     void refreshConversationList();
     void selectConversation(const QString &id);
     void renderConversation(const QString &id);
@@ -71,6 +78,11 @@ private:
     QLabel *m_statusLabel = nullptr;
 
     QString m_currentConv;
+
+    QSystemTrayIcon *m_tray = nullptr;
+    QMenu *m_trayMenu = nullptr;
+    bool m_quitRequested = false;
+    qint64 m_lastNotifyAt = 0;
 };
 
 } // namespace tychat

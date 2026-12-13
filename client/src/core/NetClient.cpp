@@ -193,8 +193,10 @@ void NetClient::handleEnvelope(const Envelope &env)
         m_aliveTimer.start();
         m_lastFrameAt = nowMs();
 
-        emit ready();
+        // 顺序很重要：必须先补发离线期间积压的消息，再通知上层「已就绪」。
+        // 反过来的话，UI 在 ready 槽里发出的新消息会进 outbox，随即被 flushOutbox 重复发送。
         flushOutbox();
+        emit ready();
         return;
     }
 

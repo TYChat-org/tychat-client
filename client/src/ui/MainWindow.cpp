@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QListView>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
@@ -16,9 +17,11 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSplitter>
+#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QCloseEvent>
 
 #include "core/Protocol.h"
 #include "core/SessionStore.h"
@@ -29,6 +32,29 @@
 namespace tychat {
 
 namespace {
+
+/** 程序图标：圆角蓝底 + 白色对话气泡，纯代码绘制，不依赖外部资源 */
+QIcon makeAppIcon(int size = 64)
+{
+    QPixmap pm(size, size);
+    pm.fill(Qt::transparent);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+
+    const qreal s = size / 64.0;
+
+    p.setBrush(QColor(0x1a, 0x56, 0xdb));
+    p.drawRoundedRect(QRectF(2 * s, 2 * s, 60 * s, 60 * s), 14 * s, 14 * s);
+
+    p.setBrush(Qt::white);
+    p.drawRoundedRect(QRectF(14 * s, 17 * s, 36 * s, 24 * s), 8 * s, 8 * s);
+    p.drawEllipse(QRectF(18 * s, 34 * s, 11 * s, 11 * s));
+    p.end();
+
+    return QIcon(pm);
+}
 
 /** 在线状态圆点 */
 QIcon makeDot(bool online)
@@ -87,6 +113,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     buildUi();
     wireSignals();
+    setupTray();
+
+    setWindowIcon(makeAppIcon());
 
     QTimer::singleShot(0, this, &MainWindow::openLogin);
 }
@@ -201,6 +230,86 @@ void MainWindow::wireSignals()
     connect(m_convList, &QListWidget::itemClicked, this, &MainWindow::onConversationClicked);
     connect(m_memberList, &QListWidget::itemClicked, this, &MainWindow::onMemberClicked);
     connect(m_sendBtn, &QPushButton::clicked, this, &MainWindow::sendCurrent);
+
+    connect(m_store, &SessionStore::unreadChanged, this, [this](const QString &, int) {
+        updateTrayUnread();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 托盘
+// ---------------------------------------------------------------------------
+
+void MainWindow::setupTray()
+{
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+        // 无托盘环境（服务器/远程会话）直接降级，不影响正常使用
+        return;
+    }
+
+    m_trayMenu = new QMenu(this);
+    m_trayMenu->addAction(QStringLiteral("显示主窗口"), this, [this] {
+        showNormal();
+        raise();
+        activateWindow();
+    });
+    m_trayMenu->addSeparator();
+    m_trayMenu->addAction(QStringLiteral("退出"), this, [this] {
+        m_quitRequested = true;
+        QCoreApplication::quit();
+    });
+
+    m_tray = new QSystemTrayIcon(makeAppIcon(32), this);
+    m_tray->setContextMenu(m_trayMenu);
+    m_tray->setToolTip(QStringLiteral("TYChat"));
+
+    connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+            showNormal();
+            raise();
+            activateWindow();
+        }
+    });
+
+    m_tray->show();
+}
+
+void MainWindow::updateTrayUnread()
+{
+    if (!m_tray) return;
+
+    const int n = m_store->totalUnread();
+    m_tray->setToolTip(n > 0 ? QStringLiteral("TYChat — %1 条未读").arg(n)
+                             : QStringLiteral("TYChat"));
+}
+
+void MainWindow::notifyNewMessage(const Message &msg)
+{
+    if (!m_tray || !m_tray->isVisible()) return;
+
+    // 3 秒内只弹一条，避免消息刷屏淹没桌面
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - m_lastNotifyAt < 3000) return;
+    m_lastNotifyAt = now;
+
+    const QString from = msg.mine ? QStringLiteral("我") : m_store->userName(msg.sender);
+    QString body = msg.text.simplified();
+    if (body.size() > 80) body = body.left(80) + QStringLiteral("…");
+
+    m_tray->showMessage(from, body, QSystemTrayIcon::Information, 4000);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (m_tray && !m_quitRequested) {
+        event->ignore();
+        hide();
+        m_tray->showMessage(QStringLiteral("TYChat"),
+                            QStringLiteral("已最小化到托盘，双击图标可恢复"),
+                            QSystemTrayIcon::Information, 2000);
+        return;
+    }
+    QMainWindow::closeEvent(event);
 }
 
 // ---------------------------------------------------------------------------
@@ -369,9 +478,15 @@ void MainWindow::renderConversation(const QString &id)
 
 void MainWindow::onMessageAppended(const QString &channel, const Message &msg)
 {
-    Q_UNUSED(msg);
+    const bool inBackground = !isVisible() || isMinimized();
+    const bool otherConversation = (channel != m_currentConv);
 
-    if (channel != m_currentConv) {
+    if (otherConversation || inBackground) {
+        if (!msg.mine) notifyNewMessage(msg);
+        updateTrayUnread();
+    }
+
+    if (otherConversation) {
         onConversationUpdated(channel);
         return;
     }

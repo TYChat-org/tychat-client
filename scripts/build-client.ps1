@@ -33,13 +33,15 @@ param(
     [string]$QtDir    = 'D:\Qt\6.8.3\mingw_64',
     [string]$MingwDir = 'D:\Qt\Tools\mingw1310_64',
     [switch]$Clean,
-    [switch]$Test
+    [switch]$Test,
+    [switch]$Tool
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
 $isTest = [bool]$Test
+$isTool = [bool]$Tool
 
 # ---------------------------------------------------------------------------
 # 工具链
@@ -51,8 +53,8 @@ $Gpp     = Join-Path $MingwDir 'bin\g++.exe'
 $Windres = Join-Path $MingwDir 'bin\windres.exe'
 $Moc     = Join-Path $QtDir    'bin\moc.exe'
 
-foreach ($tool in @($Gpp, $Windres, $Moc)) {
-    if (-not (Test-Path $tool)) { throw "缺少构建工具: $tool" }
+foreach ($toolPath in @($Gpp, $Windres, $Moc)) {
+    if (-not (Test-Path $toolPath)) { throw "缺少构建工具: $toolPath" }
 }
 if (-not (Test-Path $ClientDir)) { throw "找不到客户端目录: $ClientDir" }
 
@@ -60,7 +62,9 @@ if (-not (Test-Path $ClientDir)) { throw "找不到客户端目录: $ClientDir" 
 Set-Location $ClientDir
 
 $BuildRel = '../build/client'
-$ObjRel   = if ($isTest) { '../build/client/obj-test' } else { '../build/client/obj' }
+$ObjRel   = if ($isTool) { '../build/client/obj-tool' }
+            elseif ($isTest) { '../build/client/obj-test' }
+            else { '../build/client/obj' }
 $BinRel   = '../build/client/bin'
 
 if ($Clean -and (Test-Path $BuildRel)) {
@@ -75,7 +79,17 @@ function Get-RelPath([string]$AbsPath) {
 # ---------------------------------------------------------------------------
 # 模式相关配置
 # ---------------------------------------------------------------------------
-if ($isTest) {
+if ($isTool) {
+    $scanDirs  = @('tools', 'src/core')
+    $exeName   = 'tychat-probe.exe'
+    $libNames  = @('-lQt6Core', '-lQt6Network')
+    $extraFlag = @()
+    $defines = @(
+        '-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG',
+        '-DQT_CORE_LIB', '-DQT_NETWORK_LIB'
+    )
+    $title = '探测工具'
+} elseif ($isTest) {
     $scanDirs  = @('tests', 'src/core', 'src/ui')
     $exeName   = 'tychat-tests.exe'
     $libNames  = @('-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network')
