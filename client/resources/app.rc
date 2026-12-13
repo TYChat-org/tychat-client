@@ -1,0 +1,6 @@
+// TYChat 客户端 Windows 资源脚本
+// 纯 ASCII 内容，避免 windres 的代码页问题
+
+#include <windows.h>
+
+1 RT_MANIFEST "app.manifest"
