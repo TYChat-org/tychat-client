@@ -1,0 +1,444 @@
+#include "ui/PluginManagerPanel.h"
+
+#include <QApplication>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QTextBrowser>
+#include <QUrl>
+#include <QVBoxLayout>
+
+namespace tychat {
+
+namespace {
+
+const QString kDisabledPrefix = QStringLiteral("_disabled_");
+const QString kBackupFolder = QStringLiteral(".backups");
+
+} // namespace
+
+PluginManagerPanel::PluginManagerPanel(PluginManager *manager, QWidget *parent)
+    : QWidget(parent)
+    , m_mgr(manager)
+{
+    buildUi();
+    refresh();
+}
+
+void PluginManagerPanel::buildUi()
+{
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(8, 8, 8, 8);
+    root->setSpacing(8);
+
+    // ---- 表格 ----
+    m_table = new QTableWidget(this);
+    m_table->setColumnCount(4);
+    m_table->setHorizontalHeaderLabels(
+        {QStringLiteral("名称"), QStringLiteral("版本"), QStringLiteral("类型"), QStringLiteral("状态")});
+    m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_table->verticalHeader()->setVisible(false);
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setAlternatingRowColors(true);
+
+    root->addWidget(m_table, 2);
+
+    // ---- 按钮行 ----
+    auto *btnRow1 = new QHBoxLayout();
+    m_refreshBtn = new QPushButton(QStringLiteral("刷新"), this);
+    m_toggleBtn = new QPushButton(QStringLiteral("禁用"), this);
+    m_backupBtn = new QPushButton(QStringLiteral("备份"), this);
+    m_restoreBtn = new QPushButton(QStringLiteral("还原"), this);
+    btnRow1->addWidget(m_refreshBtn);
+    btnRow1->addWidget(m_toggleBtn);
+    btnRow1->addWidget(m_backupBtn);
+    btnRow1->addWidget(m_restoreBtn);
+    btnRow1->addStretch();
+    root->addLayout(btnRow1);
+
+    auto *btnRow2 = new QHBoxLayout();
+    m_installBtn = new QPushButton(QStringLiteral("安装插件…"), this);
+    m_openBtn = new QPushButton(QStringLiteral("打开目录"), this);
+    m_deleteBtn = new QPushButton(QStringLiteral("删除"), this);
+    m_deleteBtn->setStyleSheet(QStringLiteral("color:#c0392b;"));
+    btnRow2->addWidget(m_installBtn);
+    btnRow2->addWidget(m_openBtn);
+    btnRow2->addWidget(m_deleteBtn);
+    btnRow2->addStretch();
+    root->addLayout(btnRow2);
+
+    // ---- 详情 ----
+    m_detail = new QTextBrowser(this);
+    m_detail->setMaximumHeight(150);
+    root->addWidget(m_detail, 1);
+
+    m_hint = new QLabel(this);
+    m_hint->setProperty("role", "dim");
+    m_hint->setWordWrap(true);
+    root->addWidget(m_hint);
+
+    connect(m_refreshBtn, &QPushButton::clicked, this, &PluginManagerPanel::refresh);
+    connect(m_toggleBtn, &QPushButton::clicked, this, &PluginManagerPanel::onToggle);
+    connect(m_backupBtn, &QPushButton::clicked, this, &PluginManagerPanel::onBackup);
+    connect(m_restoreBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestore);
+    connect(m_deleteBtn, &QPushButton::clicked, this, &PluginManagerPanel::onDelete);
+    connect(m_openBtn, &QPushButton::clicked, this, &PluginManagerPanel::onOpenDir);
+    connect(m_installBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstall);
+    connect(m_table, &QTableWidget::itemSelectionChanged, this, &PluginManagerPanel::onSelectionChanged);
+
+    updateButtons();
+}
+
+QString PluginManagerPanel::pluginBaseDir()
+{
+    return PluginManager::pluginDirOf(QCoreApplication::applicationDirPath());
+}
+
+void PluginManagerPanel::refresh()
+{
+    m_mgr->scan(QCoreApplication::applicationDirPath());
+
+    // 同时把被禁用的插件也列出来（带状态标记）
+    QDir base(pluginBaseDir());
+    QList<QPair<QString, QString>> disabled; // id/name -> dirName
+    const QFileInfoList subs = base.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QFileInfo &sub : subs) {
+        const QString name = sub.fileName();
+        if (name.startsWith(QLatin1Char('.'))) continue;
+        if (!name.startsWith(kDisabledPrefix, Qt::CaseInsensitive)) continue;
+
+        const QString manifest = sub.absoluteFilePath() + QStringLiteral("/plugin.json");
+        QString displayName = name.mid(kDisabledPrefix.size());
+        if (QFileInfo::exists(manifest)) {
+            QFile f(manifest);
+            if (f.open(QIODevice::ReadOnly)) {
+                const QByteArray raw = f.read(64 * 1024);
+                f.close();
+                const QJsonDocument doc = QJsonDocument::fromJson(raw);
+                if (doc.isObject()) {
+                    const QString n = doc.object().value(QStringLiteral("name")).toString();
+                    if (!n.isEmpty()) displayName = n;
+                }
+            }
+        }
+        disabled.append(qMakePair(displayName, name));
+    }
+
+    const QList<PluginInfo> plugins = m_mgr->plugins();
+
+    m_table->setRowCount(plugins.size() + disabled.size());
+
+    int row = 0;
+    for (const PluginInfo &p : plugins) {
+        m_table->setItem(row, 0, new QTableWidgetItem(p.name));
+        m_table->setItem(row, 1, new QTableWidgetItem(p.version));
+        m_table->setItem(row, 2, new QTableWidgetItem(p.type));
+        m_table->setItem(row, 3, new QTableWidgetItem(QStringLiteral("已启用")));
+
+        // 第一列存插件目录，供后续操作使用
+        m_table->item(row, 0)->setData(Qt::UserRole, p.dir);
+        m_table->item(row, 0)->setData(Qt::UserRole + 1, false); // disabled flag
+        row++;
+    }
+
+    for (const auto &d : disabled) {
+        m_table->setItem(row, 0, new QTableWidgetItem(d.first));
+        m_table->setItem(row, 1, new QTableWidgetItem(QStringLiteral("-")));
+        m_table->setItem(row, 2, new QTableWidgetItem(QStringLiteral("-")));
+        m_table->setItem(row, 3, new QTableWidgetItem(QStringLiteral("已禁用")));
+
+        m_table->item(row, 0)->setData(Qt::UserRole, base.absoluteFilePath(d.second));
+        m_table->item(row, 0)->setData(Qt::UserRole + 1, true);
+        row++;
+    }
+
+    m_hint->setText(QStringLiteral("共 %1 个插件（%2 个已启用，%3 个已禁用）。插件目录：%4")
+                        .arg(plugins.size() + disabled.size())
+                        .arg(plugins.size())
+                        .arg(disabled.size())
+                        .arg(pluginBaseDir()));
+
+    updateButtons();
+}
+
+QString PluginManagerPanel::currentPluginDir() const
+{
+    const int row = m_table->currentRow();
+    if (row < 0) return QString();
+    QTableWidgetItem *item = m_table->item(row, 0);
+    return item ? item->data(Qt::UserRole).toString() : QString();
+}
+
+QString PluginManagerPanel::currentPluginId() const
+{
+    const QString dir = currentPluginDir();
+    if (dir.isEmpty()) return QString();
+    return QFileInfo(dir).fileName().remove(kDisabledPrefix, Qt::CaseInsensitive);
+}
+
+bool PluginManagerPanel::isDisabled(const QString &dirName) const
+{
+    return dirName.startsWith(kDisabledPrefix, Qt::CaseInsensitive);
+}
+
+void PluginManagerPanel::onSelectionChanged()
+{
+    const int row = m_table->currentRow();
+    if (row < 0) {
+        m_detail->clear();
+        updateButtons();
+        return;
+    }
+
+    const QString dir = currentPluginDir();
+    const bool disabled = m_table->item(row, 0)->data(Qt::UserRole + 1).toBool();
+
+    QString html;
+    html += QStringLiteral("<b>%1</b><br/>").arg(m_table->item(row, 0)->text().toHtmlEscaped());
+    html += QStringLiteral("目录：%1<br/>").arg(dir.toHtmlEscaped());
+    html += QStringLiteral("状态：%1<br/>").arg(disabled ? QStringLiteral("已禁用（目录名带 _disabled_ 前缀）")
+                                                       : QStringLiteral("已启用"));
+
+    const QString manifest = dir + QStringLiteral("/plugin.json");
+    if (QFileInfo::exists(manifest)) {
+        QFile f(manifest);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray raw = f.read(64 * 1024);
+            f.close();
+            const QJsonDocument doc = QJsonDocument::fromJson(raw);
+            if (doc.isObject()) {
+                const QJsonObject o = doc.object();
+                const QString desc = o.value(QStringLiteral("description")).toString();
+                const QString author = o.value(QStringLiteral("author")).toString();
+                const QString entry = o.value(QStringLiteral("entry")).toString();
+                if (!desc.isEmpty()) html += QStringLiteral("说明：%1<br/>").arg(desc.toHtmlEscaped());
+                if (!author.isEmpty()) html += QStringLiteral("作者：%1<br/>").arg(author.toHtmlEscaped());
+                if (!entry.isEmpty()) html += QStringLiteral("入口：%1<br/>").arg(entry.toHtmlEscaped());
+            }
+        }
+    }
+
+    m_detail->setHtml(html);
+    updateButtons();
+}
+
+void PluginManagerPanel::updateButtons()
+{
+    const bool hasSel = m_table->currentRow() >= 0;
+    const QString dir = currentPluginDir();
+    const bool disabled = hasSel && m_table->item(m_table->currentRow(), 0)->data(Qt::UserRole + 1).toBool();
+    const bool builtin = dir.endsWith(QStringLiteral("ExPluginManager"), Qt::CaseInsensitive);
+
+    m_toggleBtn->setEnabled(hasSel && !builtin);
+    m_toggleBtn->setText(disabled ? QStringLiteral("启用") : QStringLiteral("禁用"));
+    m_backupBtn->setEnabled(hasSel);
+    m_restoreBtn->setEnabled(true);
+    m_deleteBtn->setEnabled(hasSel && !builtin);
+    m_openBtn->setEnabled(true);
+    m_installBtn->setEnabled(true);
+}
+
+void PluginManagerPanel::onToggle()
+{
+    const QString dir = currentPluginDir();
+    if (dir.isEmpty()) return;
+
+    const QFileInfo fi(dir);
+    const QString name = fi.fileName();
+    const QString parent = fi.absolutePath();
+
+    const bool disabled = isDisabled(name);
+    const QString newName = disabled ? name.mid(kDisabledPrefix.size())
+                                     : kDisabledPrefix + name;
+
+    const QString newPath = parent + QLatin1Char('/') + newName;
+
+    if (!QDir().rename(dir, newPath)) {
+        QMessageBox::warning(this, QStringLiteral("操作失败"),
+                             QStringLiteral("无法重命名目录，可能有程序正在使用它。"));
+        return;
+    }
+
+    refresh();
+    m_hint->setText(disabled ? QStringLiteral("已启用插件，重启主程序后生效。")
+                             : QStringLiteral("已禁用插件，重启主程序后生效。"));
+}
+
+void PluginManagerPanel::onBackup()
+{
+    const QString dir = currentPluginDir();
+    if (dir.isEmpty()) return;
+
+    const QString id = currentPluginId();
+    const QString backupRoot = pluginBaseDir() + QLatin1Char('/') + kBackupFolder;
+    QDir().mkpath(backupRoot);
+
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+    const QString dest = backupRoot + QLatin1Char('/') + id + QLatin1Char('-') + stamp;
+
+    if (!copyDirRecursive(dir, dest)) {
+        QMessageBox::warning(this, QStringLiteral("备份失败"), QStringLiteral("复制目录时出错：\n") + dest);
+        return;
+    }
+
+    QMessageBox::information(this, QStringLiteral("备份完成"),
+                             QStringLiteral("已备份到：\n") + dest);
+}
+
+void PluginManagerPanel::onRestore()
+{
+    const QString backupRoot = pluginBaseDir() + QLatin1Char('/') + kBackupFolder;
+    QDir bdir(backupRoot);
+    if (!bdir.exists()) {
+        QMessageBox::information(this, QStringLiteral("没有备份"),
+                                 QStringLiteral("还没有任何备份。先选中插件点「备份」。"));
+        return;
+    }
+
+    const QStringList entries = bdir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+    if (entries.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("没有备份"), QStringLiteral("备份目录是空的。"));
+        return;
+    }
+
+    bool ok = false;
+    const QString chosen = QInputDialog::getItem(this, QStringLiteral("选择要还原的备份"),
+                                                 QStringLiteral("备份列表（最新的在前）："),
+                                                 entries, 0, false, &ok);
+    if (!ok || chosen.isEmpty()) return;
+
+    const QString backupPath = backupRoot + QLatin1Char('/') + chosen;
+    const QString manifest = backupPath + QStringLiteral("/plugin.json");
+    if (!QFileInfo::exists(manifest)) {
+        QMessageBox::warning(this, QStringLiteral("备份无效"), QStringLiteral("备份里没有 plugin.json"));
+        return;
+    }
+
+    // 从备份名推出插件 id（格式：<id>-<时间戳>）
+    QString id = chosen;
+    const int dash = id.lastIndexOf(QLatin1Char('-'));
+    const int dash2 = id.lastIndexOf(QLatin1Char('-'), dash - 1);
+    if (dash2 > 0) id = id.left(dash2);
+
+    const QString target = pluginBaseDir() + QLatin1Char('/') + id;
+
+    if (QMessageBox::question(this, QStringLiteral("确认还原"),
+                              QStringLiteral("将把备份还原到：\n%1\n\n目标目录会被覆盖，继续吗？").arg(target))
+        != QMessageBox::Yes) {
+        return;
+    }
+
+    if (QDir(target).exists()) QDir(target).removeRecursively();
+    if (!copyDirRecursive(backupPath, target)) {
+        QMessageBox::warning(this, QStringLiteral("还原失败"), QStringLiteral("复制目录时出错。"));
+        return;
+    }
+
+    refresh();
+    m_hint->setText(QStringLiteral("已从备份还原：%1").arg(id));
+}
+
+void PluginManagerPanel::onDelete()
+{
+    const QString dir = currentPluginDir();
+    if (dir.isEmpty()) return;
+
+    if (QMessageBox::question(this, QStringLiteral("确认删除"),
+                              QStringLiteral("确定要删除这个插件吗？\n\n%1\n\n此操作不可撤销。").arg(dir),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes) {
+        return;
+    }
+
+    if (!QDir(dir).removeRecursively()) {
+        QMessageBox::warning(this, QStringLiteral("删除失败"),
+                             QStringLiteral("无法删除目录，可能有程序正在使用它。"));
+        return;
+    }
+
+    refresh();
+    m_hint->setText(QStringLiteral("插件已删除。"));
+}
+
+void PluginManagerPanel::onOpenDir()
+{
+    const QString dir = currentPluginDir();
+    const QString target = dir.isEmpty() ? pluginBaseDir() : dir;
+    QDir().mkpath(target);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(target));
+}
+
+void PluginManagerPanel::onInstall()
+{
+    const QString src = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择插件目录（应包含 plugin.json）"), QString(),
+        QFileDialog::ShowDirsOnly);
+
+    if (src.isEmpty()) return;
+
+    if (!QFileInfo::exists(src + QStringLiteral("/plugin.json"))) {
+        QMessageBox::warning(this, QStringLiteral("不是插件目录"),
+                             QStringLiteral("选中的目录里没有 plugin.json。"));
+        return;
+    }
+
+    const QString id = QFileInfo(src).fileName();
+    const QString target = pluginBaseDir() + QLatin1Char('/') + id;
+
+    if (QDir(target).exists()) {
+        if (QMessageBox::question(this, QStringLiteral("已存在"),
+                                  QStringLiteral("插件 %1 已存在，覆盖安装吗？").arg(id))
+            != QMessageBox::Yes) {
+            return;
+        }
+        QDir(target).removeRecursively();
+    }
+
+    if (!copyDirRecursive(src, target)) {
+        QMessageBox::warning(this, QStringLiteral("安装失败"), QStringLiteral("复制目录时出错。"));
+        return;
+    }
+
+    refresh();
+    m_hint->setText(QStringLiteral("已安装插件：%1，重启主程序后生效。").arg(id));
+}
+
+bool PluginManagerPanel::copyDirRecursive(const QString &from, const QString &to)
+{
+    QDir src(from);
+    if (!src.exists()) return false;
+
+    if (!QDir().mkpath(to)) return false;
+
+    const QFileInfoList entries = src.entryInfoList(
+        QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden);
+
+    for (const QFileInfo &e : entries) {
+        const QString dst = to + QLatin1Char('/') + e.fileName();
+        if (e.isDir()) {
+            if (!copyDirRecursive(e.absoluteFilePath(), dst)) return false;
+        } else {
+            QFile::remove(dst);
+            if (!QFile::copy(e.absoluteFilePath(), dst)) return false;
+        }
+    }
+    return true;
+}
+
+} // namespace tychat

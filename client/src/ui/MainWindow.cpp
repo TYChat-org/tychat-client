@@ -34,6 +34,7 @@
 #include "ui/LoginDialog.h"
 #include "ui/MessageBubbleDelegate.h"
 #include "ui/MessageModel.h"
+#include "ui/PluginManagerPanel.h"
 #include "ui/Theme.h"
 
 namespace tychat {
@@ -409,6 +410,13 @@ void MainWindow::setupPluginPanels()
 
     for (const PluginInfo &p : m_plugins->plugins()) {
         if (!p.panel.valid) continue;
+
+        // 内置面板：插件管理
+        if (p.panel.type == QLatin1String("plugin-manager")) {
+            auto *panel = new PluginManagerPanel(m_plugins, m_rightTabs);
+            m_rightTabs->addTab(panel, p.panel.title.left(12));
+            continue;
+        }
 
         QFile f(p.panel.absPath);
         if (!f.open(QIODevice::ReadOnly)) continue;

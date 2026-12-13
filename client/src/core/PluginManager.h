@@ -28,8 +28,9 @@ struct PluginMenuItem
 struct PluginPanel
 {
     QString title;
-    QString file;      // 相对插件目录的 html 文件
+    QString file;      // 相对插件目录的 html 文件（type=html 时）
     QString absPath;   // 解析后的绝对路径
+    QString type = QStringLiteral("html");  // html / plugin-manager
     bool valid = false;
 };
 
@@ -47,6 +48,7 @@ struct PluginInfo
     QString author;
     QString dir;         // 插件目录绝对路径
     bool valid = false;
+    bool builtin = false; // type=builtin：官方内置，无独立进程，由主程序渲染
 
     QList<PluginMenuItem> menuItems;
     PluginPanel panel;

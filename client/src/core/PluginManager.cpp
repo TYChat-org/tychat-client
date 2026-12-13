@@ -56,6 +56,12 @@ int PluginManager::scan(const QString &appDir)
 
     const QFileInfoList subs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     for (const QFileInfo &sub : subs) {
+        const QString folderName = sub.fileName();
+
+        // 跳过备份目录与被禁用的插件（目录名加 _disabled_ 前缀）
+        if (folderName.startsWith(QLatin1Char('.'))) continue;
+        if (folderName.startsWith(QStringLiteral("_disabled_"), Qt::CaseInsensitive)) continue;
+
         const QString manifest = QDir(sub.absoluteFilePath()).absoluteFilePath(QStringLiteral("plugin.json"));
         if (!QFileInfo::exists(manifest)) continue;
 
@@ -95,7 +101,11 @@ PluginInfo PluginManager::parseManifest(const QString &pluginDir, const QString 
     if (!isValidId(info.id)) return info;
     if (info.name.isEmpty()) return info;
     if (info.type.isEmpty()) return info;
-    if (info.entry.isEmpty()) return info;
+
+    info.builtin = (info.type == QLatin1String("builtin"));
+
+    // 内置插件没有独立进程，不要求 entry；其余插件必须有
+    if (!info.builtin && info.entry.isEmpty()) return info;
 
     // ---- ui：菜单项 ----
     const QJsonValue uiVal = o.value(QStringLiteral("ui"));
@@ -129,12 +139,21 @@ PluginInfo PluginManager::parseManifest(const QString &pluginDir, const QString 
             const QString title = po.value(QStringLiteral("title")).toString().trimmed();
             const QString file = po.value(QStringLiteral("file")).toString().trimmed();
 
-            if (!file.isEmpty()) {
+            const QString panelType = po.value(QStringLiteral("type")).toString().trimmed();
+            const QString effectiveType = panelType.isEmpty() ? QStringLiteral("html") : panelType;
+
+            if (effectiveType == QLatin1String("plugin-manager")) {
+                // 内置面板：由主程序渲染原生界面，不需要文件
+                info.panel.title = title.isEmpty() ? info.name : title;
+                info.panel.type = effectiveType;
+                info.panel.valid = true;
+            } else if (!file.isEmpty()) {
                 const QString abs = QDir(pluginDir).absoluteFilePath(file);
                 if (QFileInfo::exists(abs) && QFileInfo(abs).isFile()) {
                     info.panel.title = title.isEmpty() ? info.name : title;
                     info.panel.file = file;
                     info.panel.absPath = abs;
+                    info.panel.type = QStringLiteral("html");
                     info.panel.valid = true;
                 }
             }
@@ -142,13 +161,15 @@ PluginInfo PluginManager::parseManifest(const QString &pluginDir, const QString 
     }
 
     // entry 必须是插件目录内真实存在的文件，防止清单被篡改成指向别处
-    const QString entryAbs = QDir(pluginDir).absoluteFilePath(info.entry);
-    const QString canonicalDir = QFileInfo(pluginDir).canonicalFilePath();
-    const QString canonicalEntry = QFileInfo(entryAbs).canonicalFilePath();
+    if (!info.builtin) {
+        const QString entryAbs = QDir(pluginDir).absoluteFilePath(info.entry);
+        const QString canonicalDir = QFileInfo(pluginDir).canonicalFilePath();
+        const QString canonicalEntry = QFileInfo(entryAbs).canonicalFilePath();
 
-    if (canonicalEntry.isEmpty()) return info;
-    if (!canonicalEntry.startsWith(canonicalDir, Qt::CaseInsensitive)) return info;
-    if (!QFileInfo(entryAbs).isFile()) return info;
+        if (canonicalEntry.isEmpty()) return info;
+        if (!canonicalEntry.startsWith(canonicalDir, Qt::CaseInsensitive)) return info;
+        if (!QFileInfo(entryAbs).isFile()) return info;
+    }
 
     info.valid = true;
     return info;
@@ -206,6 +227,10 @@ bool PluginManager::launch(const PluginInfo &info, QString *error)
 {
     if (!info.valid) {
         if (error) *error = QStringLiteral("插件信息无效");
+        return false;
+    }
+    if (info.builtin) {
+        if (error) *error = QStringLiteral("内置插件没有独立进程");
         return false;
     }
 
