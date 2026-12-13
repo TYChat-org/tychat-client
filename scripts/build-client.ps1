@@ -34,14 +34,16 @@ param(
     [string]$MingwDir = 'D:\Qt\Tools\mingw1310_64',
     [switch]$Clean,
     [switch]$Test,
-    [switch]$Tool
+    [switch]$Tool,
+    [switch]$Backend
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 
-$isTest = [bool]$Test
-$isTool = [bool]$Tool
+$isTest    = [bool]$Test
+$isTool    = [bool]$Tool
+$isBackend = [bool]$Backend
 
 # ---------------------------------------------------------------------------
 # 工具链
@@ -62,7 +64,8 @@ if (-not (Test-Path $ClientDir)) { throw "找不到客户端目录: $ClientDir" 
 Set-Location $ClientDir
 
 $BuildRel = '../build/client'
-$ObjRel   = if ($isTool) { '../build/client/obj-tool' }
+$ObjRel   = if ($isBackend) { '../build/client/obj-backend' }
+            elseif ($isTool) { '../build/client/obj-tool' }
             elseif ($isTest) { '../build/client/obj-test' }
             else { '../build/client/obj' }
 $BinRel   = '../build/client/bin'
@@ -79,8 +82,17 @@ function Get-RelPath([string]$AbsPath) {
 # ---------------------------------------------------------------------------
 # 模式相关配置
 # ---------------------------------------------------------------------------
-if ($isTool) {
+if ($isBackend) {
+    $scanDirs  = @('tools')
+    $fileFilter = @('backend.cpp')
+    $exeName   = 'TYChat-backend.exe'
+    $libNames  = @()
+    $extraFlag = @()
+    $defines = @('-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG')
+    $title = '服务端启动器'
+} elseif ($isTool) {
     $scanDirs  = @('tools', 'src/core')
+    $fileFilter = @('probe.cpp')
     $exeName   = 'tychat-probe.exe'
     $libNames  = @('-lQt6Core', '-lQt6Network')
     $extraFlag = @()
@@ -118,7 +130,10 @@ $cppFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 $hFiles   = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 foreach ($dir in $scanDirs) {
     if (-not (Test-Path $dir)) { throw "源目录不存在: $dir" }
-    Get-ChildItem -Path $dir -Recurse -Filter '*.cpp' | ForEach-Object { $cppFiles.Add($_) }
+    Get-ChildItem -Path $dir -Recurse -Filter '*.cpp' | ForEach-Object {
+        if ($fileFilter -and ($fileFilter -notcontains $_.Name)) { return }
+        $cppFiles.Add($_)
+    }
     Get-ChildItem -Path $dir -Recurse -Filter '*.h'   | ForEach-Object { $hFiles.Add($_) }
 }
 if ($cppFiles.Count -eq 0) { throw "没有找到 .cpp 源文件" }
