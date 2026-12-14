@@ -51,9 +51,14 @@ signals:
     void permissionNoted(const QString &pluginId, const QString &permission);
 
 private:
-    /** 记录权限使用；返回 false 表示 M2 阶段不阻断（保留返回值语义供 M4 使用） */
-    bool notePermission(const QString &pluginId, const QString &permission,
-                        const Manifest &manifest, const QString &method);
+    /**
+     * 检查并记录一次权限使用。
+     * @returns false 表示已被拒绝（已回 -32003），调用方必须立即 return；
+     *          true 表示可以继续（权限已声明，或处于 advisory 模式）
+     */
+    bool checkPermission(const QString &pluginId, const QString &permission,
+                         const Manifest &manifest, const QString &method,
+                         RpcChannel *channel, const QJsonValue &id);
 
     QString storagePath(const QString &pluginId) const;
 

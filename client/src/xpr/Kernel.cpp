@@ -14,6 +14,7 @@
 #include <QThread>
 #include <QThreadPool>
 
+#include <algorithm>
 #include <functional>
 #include <utility>
 
@@ -28,6 +29,9 @@
 namespace xpr {
 
 namespace {
+
+/** 单个插件响应管道的上限：跨进程往返给到 80 ms，超出按 pass 放行 */
+constexpr int kPipelinePluginTimeoutMs = 80;
 
 /**
  * 后台任务：校验单个插件目录。
@@ -92,6 +96,17 @@ Kernel::Kernel(QObject *parent)
     m_dispatcher = new RpcDispatcher(this);
     m_dispatcher->setLog(m_log);
     connect(m_dispatcher, &RpcDispatcher::panelUpdated, this, &Kernel::onPanelUpdated);
+
+    // ---- 消息管道（M4）----
+    m_pipeline = new Pipeline(this);
+    m_pipeline->setParticipantProvider([this](Pipeline::Stage stage) {
+        return pipelineParticipants(stage);
+    });
+    m_pipeline->setInvoker([this](const QString &pluginId, Pipeline::Stage stage,
+                                  const QJsonObject &message,
+                                  std::function<void(const QJsonObject &)> callback) {
+        invokePipelinePlugin(pluginId, stage, message, std::move(callback));
+    });
     connect(m_dispatcher, &RpcDispatcher::stopRequested, this, [this](const QString &id) {
         m_log->append(id, QStringLiteral("[内核] 插件请求停止自己"));
         stop(id);
@@ -455,6 +470,10 @@ bool Kernel::start(const QString &id, QString *error)
                 if (!h || !h->channel()) return;
                 m_dispatcher->handle(id, method, reqId, params, h->channel(), findById(id));
             });
+    connect(host, &ProcessHost::rpcCallFinished, this,
+            [this, id](int callId, const QJsonValue &result, int code, const QString &message) {
+                onRpcCallFinished(id, callId, result, code, message);
+            });
     connect(host, &ProcessHost::rpcNotification, this,
             [this, id](const QString &method, const QJsonObject &params) {
                 handlePluginNotification(id, method, params);
@@ -543,6 +562,98 @@ void Kernel::onPanelUpdated(const QString &pluginId, const QJsonObject &payload)
 QJsonObject Kernel::panelData(const QString &pluginId, const QString &panelId) const
 {
     return m_panelData.value(pluginId + QLatin1Char('/') + panelId);
+}
+
+// ---------------------------------------------------------------------------
+// 消息管道（M4）
+// ---------------------------------------------------------------------------
+
+void Kernel::runPipeline(Pipeline::Stage stage, const QJsonObject &message, int budgetMs,
+                         std::function<void(const Pipeline::Result &)> done)
+{
+    m_pipeline->run(stage, message, budgetMs, std::move(done));
+}
+
+QStringList Kernel::pipelineParticipants(Pipeline::Stage stage) const
+{
+    const QString stageName = Pipeline::stageName(stage);
+
+    struct Entry
+    {
+        int priority;
+        QString id;
+    };
+    QList<Entry> entries;
+
+    for (const Manifest &m : m_manifests) {
+        bool participates = false;
+        int priority = 100;
+        for (const PipelineContribution &p : m.pipelines) {
+            if (p.stage != stageName) continue;
+            participates = true;
+            priority = p.priority;
+            break;
+        }
+        if (!participates) continue;
+
+        // 只有握过手、通道可用的进程才能响应管道
+        const ProcessHost *host = m_hosts.value(m.id);
+        if (!host || !host->channel()) continue;
+
+        entries.append({ priority, m.id });
+    }
+
+    // 小优先级先执行；同优先级按 id 稳定排序，保证结果可复现
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        if (a.priority != b.priority) return a.priority < b.priority;
+        return a.id < b.id;
+    });
+
+    QStringList out;
+    for (const Entry &e : entries) out.append(e.id);
+    return out;
+}
+
+void Kernel::invokePipelinePlugin(const QString &pluginId, Pipeline::Stage stage,
+                                  const QJsonObject &message,
+                                  std::function<void(const QJsonObject &)> callback)
+{
+    ProcessHost *host = m_hosts.value(pluginId);
+    if (!host || !host->channel()) {
+        if (callback) callback(QJsonObject());
+        return;
+    }
+
+    QJsonObject params;
+    params.insert(QStringLiteral("stage"), Pipeline::stageName(stage));
+    params.insert(QStringLiteral("message"), message);
+
+    const QString key = pluginId + QLatin1Char('#')
+                        + QString::number(host->channel()->call(
+                              QString::fromLatin1(methods::kHostPipelineInvoke), params,
+                              kPipelinePluginTimeoutMs));
+    m_pipelineCalls.insert(key, std::move(callback));
+}
+
+void Kernel::onRpcCallFinished(const QString &pluginId, int callId, const QJsonValue &result,
+                               int code, const QString &message)
+{
+    const QString key = pluginId + QLatin1Char('#') + QString::number(callId);
+    const auto it = m_pipelineCalls.find(key);
+    if (it == m_pipelineCalls.end()) return;
+
+    auto callback = it.value();
+    m_pipelineCalls.erase(it);
+
+    if (code != 0) {
+        // 超时 / 错误：按 pass 放行，不因为一个插件卡住整条消息
+        m_log->append(pluginId,
+                      QStringLiteral("[管道] 请求失败（%1），按 pass 放行").arg(message), true);
+        callback(QJsonObject());
+        return;
+    }
+
+    callback(result.toObject());
 }
 
 void Kernel::deliverEvent(const QString &pluginId, const QString &topic, const QJsonObject &payload)

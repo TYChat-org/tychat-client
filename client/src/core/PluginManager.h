@@ -6,6 +6,7 @@
 #include <QStringList>
 
 #include "xpr/HostCallbacks.h"
+#include "xpr/Pipeline.h"
 #include "xpr/PluginState.h"
 
 namespace xpr {
@@ -166,6 +167,16 @@ public:
 
     /** 插件通过 ui.panel.update 推送的面板数据（key: 插件 id + 面板 id） */
     QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
+
+    /**
+     * 执行一段消息管道（M4）。
+     * @param budgetMs 总预算；到期按 pass 放行
+     * @param done 回调里给出 action（pass/drop/replace）、最终 message 与超时标记
+     */
+    void runPipeline(xpr::Pipeline::Stage stage, const QJsonObject &message, int budgetMs,
+                     std::function<void(const QJsonObject &result)> done);
+
+    bool pipelineBusy() const;
 
 signals:
     void scanned(int validCount);

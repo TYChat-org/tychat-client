@@ -135,6 +135,14 @@ bool ProcessHost::start(QString *error)
         connect(m_rpc, &RpcChannel::protocolError, this, [this](const QString &reason) {
             m_log->append(m_manifest.id, QStringLiteral("[协议] %1").arg(reason), true);
         });
+        connect(m_rpc, &RpcChannel::callSucceeded, this,
+                [this](int callId, const QJsonValue &result) {
+                    emit rpcCallFinished(callId, result, 0, QString());
+                });
+        connect(m_rpc, &RpcChannel::callFailed, this,
+                [this](int callId, int code, const QString &message) {
+                    emit rpcCallFinished(callId, QJsonValue(), code, message);
+                });
 
         m_log->append(m_manifest.id,
                       QStringLiteral("[内核] 进程已启动（pid=%1，stdio=rpc，等待握手 %2 ms）")

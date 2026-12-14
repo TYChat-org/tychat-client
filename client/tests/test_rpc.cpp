@@ -547,6 +547,130 @@ static void testSdkPluginEndToEnd()
     QFile::remove(scriptPath);
 }
 
+/**
+ * 端到端：host.pipeline.invoke 往返。
+ *
+ * 用 SDK 写一个只做 outbound 改写的插件，验证
+ *   内核 → 插件（host.pipeline.invoke）→ 回包（action/message）
+ * 这条链路在真实进程上成立。
+ */
+static void testPipelineInvokeEndToEnd()
+{
+    const QString sdkPath = QDir(QCoreApplication::applicationDirPath())
+                                .absoluteFilePath(QStringLiteral("../../../sdk/node/xpr.cjs"));
+    if (!QFileInfo::exists(sdkPath)) {
+        std::printf("[rpc] 跳过管道端到端（找不到 SDK）\n");
+        return;
+    }
+
+    const QString tmpDir = QDir(QCoreApplication::applicationDirPath())
+                               .absoluteFilePath(QStringLiteral("../../tmp"));
+    QDir().mkpath(tmpDir);
+    const QString scriptPath = QDir(tmpDir).absoluteFilePath(QStringLiteral("pipeline-test.cjs"));
+
+    const QString script =
+        QStringLiteral(
+            "const { connect } = require('%1');\n"
+            "const host = connect();\n"
+            "host.onPipeline('outbound', (message) => ({\n"
+            "  action: 'replace',\n"
+            "  message: { ...message, text: message.text + ' [signed]' },\n"
+            "}));\n")
+            .arg(QDir::fromNativeSeparators(sdkPath));
+
+    QFile f(scriptPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        std::printf("[rpc] 跳过管道端到端（脚本写入失败）\n");
+        return;
+    }
+    f.write(script.toUtf8());
+    f.close();
+
+    QProcess proc;
+    proc.setProgram(QStringLiteral("node"));
+    proc.setArguments({scriptPath});
+    proc.start();
+    if (!proc.waitForStarted(3000)) {
+        std::printf("[rpc] 跳过管道端到端（node 不可用）\n");
+        return;
+    }
+
+    // 用 RpcChannel 直接驱动这条通道
+    RpcChannel channel;
+    QObject::connect(&channel, &RpcChannel::sendLine, [&proc](const QByteArray &line) {
+        proc.write(line);
+        proc.write("\n");
+    });
+
+    QJsonValue pipelineResult;
+    int callCode = -999;
+    QObject::connect(&channel, &RpcChannel::callSucceeded,
+                     [&pipelineResult](int, const QJsonValue &result) {
+                         pipelineResult = result;
+                     });
+    QObject::connect(&channel, &RpcChannel::callFailed,
+                     [&callCode](int, int code, const QString &) { callCode = code; });
+
+    bool welcomed = false;
+    QByteArray buffer;
+    QObject::connect(&proc, &QProcess::readyReadStandardOutput, [&] {
+        buffer += proc.readAllStandardOutput();
+        int nl = -1;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+            const QByteArray line = buffer.left(nl);
+            buffer.remove(0, nl + 1);
+
+            // 逐行判定：hello 那行随后会被 channel 消费，不能事后在 buffer 里找
+            if (!welcomed && line.contains("plugin.hello")) {
+                proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"host.welcome\","
+                           "\"params\":{\"apiVersion\":1,\"pluginId\":\"pipetest\"}}\n");
+                welcomed = true;
+            }
+            channel.feed(line + "\n");
+        }
+    });
+
+    // 等 hello 后回 welcome
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 4000 && !welcomed) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        proc.waitForReadyRead(20);
+    }
+    CHECK(welcomed);
+
+    QJsonObject message;
+    message.insert(QStringLiteral("text"), QStringLiteral("hello"));
+
+    QJsonObject params;
+    params.insert(QStringLiteral("stage"), QStringLiteral("outbound"));
+    params.insert(QStringLiteral("message"), message);
+
+    channel.call(QString::fromLatin1(methods::kHostPipelineInvoke), params, 2000);
+
+    timer.restart();
+    while (timer.elapsed() < 4000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        proc.waitForReadyRead(20);
+        if (callCode != -999 || !pipelineResult.isNull()) break;
+    }
+
+    CHECK(callCode == -999); // 没有失败
+    CHECK(!pipelineResult.isNull());
+    CHECK_EQ(pipelineResult.toObject().value(QStringLiteral("action")).toString(),
+             QStringLiteral("replace"));
+    CHECK_EQ(pipelineResult.toObject()
+                 .value(QStringLiteral("message"))
+                 .toObject()
+                 .value(QStringLiteral("text"))
+                 .toString(),
+             QStringLiteral("hello [signed]"));
+
+    proc.kill();
+    proc.waitForFinished(2000);
+    QFile::remove(scriptPath);
+}
+
 int runRpcTests()
 {
     printSpawnDiagnostics();
@@ -572,6 +696,7 @@ int runRpcTests()
     testProcessKillNow();
     testPingpongEndToEnd();
     testSdkPluginEndToEnd();
+    testPipelineInvokeEndToEnd();
 
     std::printf("[rpc] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

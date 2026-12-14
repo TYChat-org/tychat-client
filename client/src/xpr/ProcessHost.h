@@ -62,6 +62,9 @@ signals:
     void rpcNotification(const QString &method, const QJsonObject &params);
     void rpcRequest(const QString &method, const QJsonValue &id, const QJsonObject &params);
 
+    /** 内核发起的请求有了结果（code == 0 表示成功） */
+    void rpcCallFinished(int callId, const QJsonValue &result, int code, const QString &message);
+
 private slots:
     void onStarted();
     void onFinished(int exitCode, QProcess::ExitStatus status);

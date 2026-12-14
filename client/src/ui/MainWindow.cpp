@@ -1155,14 +1155,54 @@ void MainWindow::sendCurrent()
     const QString text = m_input->toPlainText().trimmed();
     if (text.isEmpty()) return;
 
-    const QString id = m_net->sendMessage(m_currentConv, text);
-    if (id.isEmpty()) {
-        setStatusText(QStringLiteral("发送失败：连接未就绪"));
+    // 上一条还在管道里：忽略，避免乱序发送
+    if (m_plugins && m_plugins->pipelineBusy()) return;
+
+    const QString conv = m_currentConv;
+
+    // outbound 管道（M4）：插件可以放行 / 丢弃 / 改写这条消息。
+    // 预算是硬上限，到期一律放行——绝不因为插件卡住而发不出消息。
+    auto deliver = [this, conv, text](const QString &finalText) {
+        const QString id = m_net->sendMessage(conv, finalText);
+        if (id.isEmpty()) {
+            setStatusText(QStringLiteral("发送失败：连接未就绪"));
+            return;
+        }
+        m_store->appendLocal(conv, id, finalText, m_net->userId());
+        m_input->clear();
+    };
+
+    if (!m_plugins) {
+        deliver(text);
         return;
     }
 
-    m_store->appendLocal(m_currentConv, id, text, m_net->userId());
-    m_input->clear();
+    QJsonObject message;
+    message.insert(QStringLiteral("conversationId"), conv);
+    message.insert(QStringLiteral("text"), text);
+    message.insert(QStringLiteral("senderId"), m_net->userId());
+
+    m_plugins->runPipeline(xpr::Pipeline::Stage::Outbound, message, 120,
+                           [this, text, deliver](const QJsonObject &result) {
+                               const QString action =
+                                   result.value(QStringLiteral("action")).toString();
+
+                               if (action == QLatin1String("drop")) {
+                                   setStatusText(QStringLiteral("消息被插件拦截（%1）")
+                                                     .arg(result.value(QStringLiteral("decidedBy"))
+                                                              .toString()));
+                                   return;
+                               }
+
+                               QString finalText =
+                                   result.value(QStringLiteral("message"))
+                                       .toObject()
+                                       .value(QStringLiteral("text"))
+                                       .toString();
+                               if (finalText.isEmpty()) finalText = text;
+
+                               deliver(finalText);
+                           });
 }
 
 // ---------------------------------------------------------------------------

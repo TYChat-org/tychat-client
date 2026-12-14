@@ -198,4 +198,33 @@ QJsonObject PluginManager::panelData(const QString &pluginId, const QString &pan
     return m_kernel->panelData(pluginId, panelId);
 }
 
+void PluginManager::runPipeline(xpr::Pipeline::Stage stage, const QJsonObject &message,
+                                int budgetMs, std::function<void(const QJsonObject &)> done)
+{
+    m_kernel->runPipeline(stage, message, budgetMs,
+                          [done](const xpr::Pipeline::Result &result) {
+                              QJsonObject out;
+                              switch (result.action) {
+                              case xpr::Pipeline::Action::Drop:
+                                  out.insert(QStringLiteral("action"), QStringLiteral("drop"));
+                                  break;
+                              case xpr::Pipeline::Action::Replace:
+                                  out.insert(QStringLiteral("action"), QStringLiteral("replace"));
+                                  break;
+                              default:
+                                  out.insert(QStringLiteral("action"), QStringLiteral("pass"));
+                                  break;
+                              }
+                              out.insert(QStringLiteral("message"), result.message);
+                              out.insert(QStringLiteral("decidedBy"), result.decidedBy);
+                              out.insert(QStringLiteral("timedOut"), result.timedOut);
+                              if (done) done(out);
+                          });
+}
+
+bool PluginManager::pipelineBusy() const
+{
+    return m_kernel->pipelineBusy();
+}
+
 } // namespace tychat

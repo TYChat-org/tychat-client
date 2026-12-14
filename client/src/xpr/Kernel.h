@@ -8,8 +8,11 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
+
 #include "xpr/HostCallbacks.h"
 #include "xpr/Manifest.h"
+#include "xpr/Pipeline.h"
 
 class QThreadPool;
 
@@ -118,6 +121,19 @@ public:
     /** 插件通过 ui.panel.update 推送的面板数据；无数据时返回空对象 */
     QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
 
+    // ---- 消息管道（M4）----
+
+    /**
+     * 执行一段消息管道。
+     * @param budgetMs 总预算，到期按 pass 放行（绝不阻塞发送）
+     */
+    void runPipeline(Pipeline::Stage stage, const QJsonObject &message, int budgetMs,
+                     std::function<void(const Pipeline::Result &)> done);
+
+    bool pipelineBusy() const { return m_pipeline && m_pipeline->isBusy(); }
+
+    Pipeline *pipeline() const { return m_pipeline; }
+
     PluginLog *log() const { return m_log; }
 
     static QString pluginDirOf(const QString &appDir);
@@ -171,6 +187,18 @@ private:
     /** ui.panel.update 落地：存数据 + 转发信号 */
     void onPanelUpdated(const QString &pluginId, const QJsonObject &payload);
 
+    /** 该阶段按 priority 排好序的参与插件 */
+    QStringList pipelineParticipants(Pipeline::Stage stage) const;
+
+    /** 向单个插件发起管道请求 */
+    void invokePipelinePlugin(const QString &pluginId, Pipeline::Stage stage,
+                              const QJsonObject &message,
+                              std::function<void(const QJsonObject &)> callback);
+
+    /** 内核发起的请求有了结果：查表回调 */
+    void onRpcCallFinished(const QString &pluginId, int callId, const QJsonValue &result,
+                           int code, const QString &message);
+
     /** 枚举 ExPlugin 下的候选插件目录（主线程，只做目录列举） */
     static QList<QString> enumeratePluginDirs(const QString &appDir);
 
@@ -192,6 +220,11 @@ private:
 
     /** key = pluginId + "/" + panelId */
     QHash<QString, QJsonObject> m_panelData;
+
+    // ---- 消息管道（M4）----
+    Pipeline *m_pipeline = nullptr;
+    /** key = pluginId + "#" + callId */
+    QHash<QString, std::function<void(const QJsonObject &)>> m_pipelineCalls;
 
     // ---- 异步扫描状态 ----
     QThreadPool *m_pool = nullptr;

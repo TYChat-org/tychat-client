@@ -508,6 +508,29 @@ maxLinesPerPlugin=2000
 
 ### M4 · 消息管道 + 权限强制
 
+> 状态：**已完成（2026-12-14）**，范围按实际情况收敛，见下方「未做」。
+>
+> **管道**（`xpr/Pipeline`）
+> - 按 `contributes.pipelines[].priority` 排序（小优先级先跑，同优先级按 id 稳定排序）。
+> - 支持 `pass` / `drop` / `replace`：任一插件 drop 立即终止，replace 替换后继续问下一个。
+> - **预算内超时一律按 pass 放行**；超时后到达的回包被忽略。同一时刻只允许一条消息在管道里。
+> - 单插件请求上限 80 ms、整条管道 120 ms——跨进程同步往返做不到评审写的 16 ms，
+>   这里的取舍是「宁可放过一条消息，也不卡住发送」。
+> - 接入点：`MainWindow::sendCurrent()` 的 **outbound** 段。插件在管道里卡死 / 崩溃 / 超时，
+>   消息照常发出。
+>
+> **权限**
+> - 清单新增 `permissionsMode`：`advisory`（默认，只记录不拦截）/ `strict`（未声明即返回 `-32003`）。
+> - 五个方法真正受控：`host.notify` / `conv.list` / `chat.history` / `chat.sendAsUser` / `host.storage.*`。
+> - 默认仍为 advisory，存量插件行为不变（评审 P1-2 的过渡策略）。
+>
+> **未做**
+> - **inbound 管道**：需要在 `SessionStore` 落库前拦截，涉及模型层改动，留 M4.5。
+> - **首次启用确认框 + 清单哈希信任记录**：需要 UI 交互，面板仍由另一条线在改，留 M4.5。
+>
+> 测试：`[m4] 20 项`（管道 pass/drop/replace/超时/并发拒绝、权限 advisory/strict/已授权），
+> 另有 `[rpc]` 里的端到端 `host.pipeline.invoke` 往返（真实 Node 插件返回 replace）。
+
 - `Pipeline`：`inbound` / `outbound` 两段，按 `priority` 排序，支持 `pass/drop/replace`。
 - 接入点：`MainWindow::onMessageAppended` 之前、`sendCurrent` 之后。
 - 打开权限拦截（`-32003`）、首次启用确认框、清单哈希信任记录。

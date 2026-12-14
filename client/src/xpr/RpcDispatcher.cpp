@@ -28,18 +28,29 @@ RpcDispatcher::RpcDispatcher(QObject *parent)
 {
 }
 
-bool RpcDispatcher::notePermission(const QString &pluginId, const QString &permission,
-                                   const Manifest &manifest, const QString &method)
+bool RpcDispatcher::checkPermission(const QString &pluginId, const QString &permission,
+                                    const Manifest &manifest, const QString &method,
+                                    RpcChannel *channel, const QJsonValue &id)
 {
     if (manifest.permissions.contains(permission)) return true;
 
-    // M2：只记账不拦截（评审 P1-2 的过渡策略）
     emit permissionNoted(pluginId, permission);
+
+    // strict：拒绝并回 -32003
+    if (manifest.permissionsMode == QLatin1String("strict")) {
+        appendLog(m_log, pluginId,
+                  QStringLiteral("[权限] 拒绝 %1：清单未声明 %2").arg(method, permission), true);
+        channel->sendError(id, errors::kPermissionDenied,
+                           QStringLiteral("缺少权限：%1").arg(permission));
+        return false;
+    }
+
+    // advisory（默认）：只记账，继续执行——给存量插件留过渡期
     appendLog(m_log, pluginId,
-              QStringLiteral("[权限] %1 调用了需要 %2 的方法（%3），当前版本仅记录不拦截")
+              QStringLiteral("[权限] %1 调用了需要 %2 的方法（%3），advisory 模式：仅记录")
                   .arg(pluginId, permission, method),
               false);
-    return false;
+    return true;
 }
 
 QString RpcDispatcher::storagePath(const QString &pluginId) const
@@ -65,7 +76,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
 
     // ---- host.notify ----
     if (method == QLatin1String(methods::kHostNotify)) {
-        notePermission(pluginId, permissions::kNotify, manifest, method);
+        if (!checkPermission(pluginId, permissions::kNotify, manifest, method, channel, id)) return;
         if (!m_callbacks.notify) {
             channel->sendError(id, errors::kInvalidState, QStringLiteral("宿主未提供通知能力"));
             return;
@@ -83,7 +94,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
 
     // ---- conv.list ----
     if (method == QLatin1String(methods::kConvList)) {
-        notePermission(pluginId, permissions::kChatRead, manifest, method);
+        if (!checkPermission(pluginId, permissions::kChatRead, manifest, method, channel, id)) return;
         QJsonObject result;
         result.insert(QStringLiteral("conversations"),
                       m_callbacks.conversations ? m_callbacks.conversations() : QJsonArray());
@@ -93,7 +104,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
 
     // ---- chat.history ----
     if (method == QLatin1String(methods::kChatHistory)) {
-        notePermission(pluginId, permissions::kChatRead, manifest, method);
+        if (!checkPermission(pluginId, permissions::kChatRead, manifest, method, channel, id)) return;
         const QString conv = params.value(QStringLiteral("conversationId")).toString();
         if (conv.isEmpty()) {
             channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 conversationId"));
@@ -112,7 +123,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
 
     // ---- chat.sendAsUser ----
     if (method == QLatin1String(methods::kChatSendAsUser)) {
-        notePermission(pluginId, permissions::kChatSendAsUser, manifest, method);
+        if (!checkPermission(pluginId, permissions::kChatSendAsUser, manifest, method, channel, id)) return;
 
         const QString conv = params.value(QStringLiteral("conversationId")).toString();
         const QString text = params.value(QStringLiteral("text")).toString();
@@ -206,9 +217,11 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
     if (method == QLatin1String(methods::kHostStorageGet)
         || method == QLatin1String(methods::kHostStorageSet)) {
         const bool write = (method == QLatin1String(methods::kHostStorageSet));
-        notePermission(pluginId,
-                       write ? permissions::kFsWriteAppData : permissions::kFsReadAppData,
-                       manifest, method);
+        if (!checkPermission(pluginId,
+                             write ? permissions::kFsWriteAppData : permissions::kFsReadAppData,
+                             manifest, method, channel, id)) {
+            return;
+        }
 
         const QString key = params.value(QStringLiteral("key")).toString();
         if (key.isEmpty()) {
