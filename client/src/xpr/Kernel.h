@@ -6,13 +6,19 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
+#include "xpr/HostCallbacks.h"
 #include "xpr/Manifest.h"
+
+class QThreadPool;
 
 namespace xpr {
 
+class EventBus;
 class ProcessHost;
 class PluginLog;
+class RpcDispatcher;
 
 /**
  * 插件内核（XPR）。
@@ -54,6 +60,18 @@ public:
      */
     int scan(const QString &appDir);
 
+    /**
+     * 异步扫描：立即返回，在后台线程池里并行校验各插件目录，
+     * 全部完成后回到主线程合并结果并发出 scanFinished。
+     *
+     * 合并逻辑（对账、去重、环检测）与同步 scan() 完全共用。
+     * 重复调用时只有最后一次的结果会被采纳（generation 校验）。
+     */
+    void scanAsync(const QString &appDir);
+
+    /** 是否有异步扫描正在进行 */
+    bool isScanning() const { return m_scanning; }
+
     QList<Manifest> manifests() const { return m_manifests; }
     int count() const { return int(m_manifests.size()); }
 
@@ -84,6 +102,19 @@ public:
     /** 停止所有进程（析构与退出时调用） */
     void stopAll();
 
+    // ---- 事件与 RPC（M2）----
+
+    /**
+     * 注入主程序提供的业务能力（发消息、会话列表、通知…）。
+     * 内核自身不认识这些概念，只做转发与权限记账。
+     */
+    void setHostCallbacks(const HostCallbacks &callbacks);
+
+    /** 发布一条事件；只有订阅了该主题的插件会收到 */
+    void publish(const QString &topic, const QJsonObject &payload);
+
+    EventBus *eventBus() const { return m_bus; }
+
     PluginLog *log() const { return m_log; }
 
     static QString pluginDirOf(const QString &appDir);
@@ -94,22 +125,71 @@ signals:
     void scanned(int validCount);
     void manifestRejected(const QString &dir, const QString &reason);
 
+    /** 异步扫描开始 / 结束（同步 scan() 不发 scanStarted） */
+    void scanStarted();
+    void scanFinished(int validCount);
+
     /** 插件实例状态变化（Starting / Ready / Legacy / Crashed / Failed …） */
     void pluginStateChanged(const QString &id, xpr::PluginState state, const QString &detail);
     void pluginLogAppended(const QString &id, const QString &line, bool isError);
     void pluginHandshaked(const QString &id, const QJsonObject &hello);
 
+    /** 插件通过 ui.panel.update 推送的面板数据（M3 渲染器消费） */
+    void panelUpdated(const QString &pluginId, const QJsonObject &payload);
+
+public:
+    /**
+     * 内部接口：后台扫描任务回填单个目录的结果。
+     * 只允许由 DirScanTask 在**主线程**通过队列调用。
+     */
+    void onDirScanned(int generation, int index, Manifest manifest, const QString &reason);
+
 private:
+    /** 单个插件目录的扫描结果（同步与异步共用） */
+    struct DirResult
+    {
+        QString dir;
+        Manifest manifest;
+        QString reason;
+        bool ready = false;
+    };
+
     const Manifest *findByIdPtr(const QString &id) const;
     void rejectDependencyCycles();
     void handlePluginNotification(const QString &id, const QString &method, const QJsonObject &params);
     void updateState(const QString &id, PluginState state);
+
+    /** 握手完成：订阅事件、下发 host.welcome */
+    void onHandshake(const QString &id, const QJsonObject &hello);
+
+    /** 把总线事件编码成 host.event 写入插件通道 */
+    void deliverEvent(const QString &pluginId, const QString &topic, const QJsonObject &payload);
+
+    /** 枚举 ExPlugin 下的候选插件目录（主线程，只做目录列举） */
+    static QList<QString> enumeratePluginDirs(const QString &appDir);
+
+    /** 对一批目录结果做对账、去重、状态写回与环检测 —— 同步/异步的唯一合并入口 */
+    void applyResults(const QVector<DirResult> &slots);
+
+    void finishAsyncScan(int generation);
 
     QList<Manifest> m_manifests;
     QList<Rejection> m_rejections;
     QStringList m_removedIds;
     QHash<QString, ProcessHost *> m_hosts;
     PluginLog *m_log = nullptr;
+
+    // ---- 事件上报（M2）----
+    EventBus *m_bus = nullptr;
+    RpcDispatcher *m_dispatcher = nullptr;
+    HostCallbacks m_callbacks;
+
+    // ---- 异步扫描状态 ----
+    QThreadPool *m_pool = nullptr;
+    int m_scanGeneration = 0;
+    int m_pendingScanCount = 0;
+    bool m_scanning = false;
+    QVector<DirResult> m_scanSlots;
 };
 
 } // namespace xpr

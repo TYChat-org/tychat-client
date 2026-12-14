@@ -189,6 +189,10 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
             parseMenus(ui.value(QStringLiteral("menu")).toArray(), m.id, &m.menus);
         }
 
+        // 独立顶级菜单：声明后本插件的菜单项不再挂到「服务」菜单
+        m.menuTitle = trimmedString(ui, QStringLiteral("menuTitle"));
+        if (m.menuTitle.size() > 32) m.menuTitle = m.menuTitle.left(32);
+
         if (m.panels.isEmpty()) {
             const QJsonValue panelVal = ui.value(QStringLiteral("panel"));
             if (panelVal.isObject()) parsePanel(panelVal.toObject(), m.id, &m.panels);

@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QListView>
 #include <QListWidget>
+#include <QMap>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
@@ -39,6 +40,7 @@
 #include "ui/MessageModel.h"
 #include "ui/PluginManagerPanel.h"
 #include "ui/Theme.h"
+#include "xpr/HostCallbacks.h"
 
 namespace tychat {
 
@@ -111,6 +113,73 @@ protected:
     }
 };
 
+/** 插件运行状态的中文标签 */
+QString pluginStateLabel(xpr::PluginState state)
+{
+    switch (state) {
+    case xpr::PluginState::Discovered: return QStringLiteral("已发现");
+    case xpr::PluginState::Validated: return QStringLiteral("已校验");
+    case xpr::PluginState::Disabled: return QStringLiteral("已禁用");
+    case xpr::PluginState::Armed: return QStringLiteral("待启动");
+    case xpr::PluginState::Starting: return QStringLiteral("启动中");
+    case xpr::PluginState::Handshaking: return QStringLiteral("握手中");
+    case xpr::PluginState::Ready: return QStringLiteral("运行中");
+    case xpr::PluginState::Legacy: return QStringLiteral("运行中（无通道）");
+    case xpr::PluginState::NeedsRestart: return QStringLiteral("待重启");
+    case xpr::PluginState::Stopping: return QStringLiteral("停止中");
+    case xpr::PluginState::Stopped: return QStringLiteral("已停止");
+    case xpr::PluginState::Crashed: return QStringLiteral("已崩溃");
+    case xpr::PluginState::Failed: return QStringLiteral("启动失败");
+    case xpr::PluginState::Removed: return QStringLiteral("已移除");
+    case xpr::PluginState::Rejected: return QStringLiteral("已拒绝");
+    }
+    return QStringLiteral("未知");
+}
+
+// ---------------------------------------------------------------------------
+// 事件载荷投影（M2）
+// 只暴露 docs/plugin-api.md 第 5 节列出的字段：协议结构变化不会直接漏给插件
+// ---------------------------------------------------------------------------
+
+QJsonObject messageToEvent(const Message &m, const QString &conversationId,
+                           const QString &senderName)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("id"), m.id);
+    o.insert(QStringLiteral("conversationId"), conversationId);
+    o.insert(QStringLiteral("senderId"), m.sender);
+    o.insert(QStringLiteral("senderName"), senderName);
+    o.insert(QStringLiteral("text"), m.text);
+    o.insert(QStringLiteral("seq"), double(m.seq));
+    o.insert(QStringLiteral("at"), double(m.ts));
+    return o;
+}
+
+QJsonObject conversationToEvent(const Conversation &c)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("id"), c.id);
+    o.insert(QStringLiteral("kind"), c.dm ? QStringLiteral("dm") : QStringLiteral("group"));
+    o.insert(QStringLiteral("title"), c.title);
+    o.insert(QStringLiteral("lastSeq"), double(c.lastSeq));
+    o.insert(QStringLiteral("unread"), c.unread);
+    return o;
+}
+
+QString netStateName(NetClient::State state)
+{
+    switch (state) {
+    case NetClient::State::Idle: return QStringLiteral("idle");
+    case NetClient::State::Connecting: return QStringLiteral("connecting");
+    case NetClient::State::Handshaking: return QStringLiteral("handshaking");
+    case NetClient::State::Authenticating: return QStringLiteral("authenticating");
+    case NetClient::State::Ready: return QStringLiteral("ready");
+    case NetClient::State::Reconnecting: return QStringLiteral("reconnecting");
+    case NetClient::State::Closed: return QStringLiteral("closed");
+    }
+    return QStringLiteral("unknown");
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -128,6 +197,59 @@ MainWindow::MainWindow(QWidget *parent)
     // 扫描插件：ExPlugin 目录随安装包创建，默认可能为空
     m_plugins = new PluginManager(this);
     m_plugins->scan(QCoreApplication::applicationDirPath());
+
+    // ---- 向插件内核注入业务能力（M2）----
+    // 内核不认业务：发消息、列会话、取历史都由这里提供，内核只负责权限记账与转发。
+    {
+        xpr::HostCallbacks cb;
+        cb.sendMessage = [this](const QString &conv, const QString &text, const QString &via,
+                                QString *error) -> QString {
+            Q_UNUSED(via); // via 由 Hub 落库记录，客户端侧只负责发送
+            if (m_net->state() != NetClient::State::Ready) {
+                if (error) *error = QStringLiteral("连接未就绪");
+                return QString();
+            }
+            const QString id = m_net->sendMessage(conv, text);
+            if (id.isEmpty()) {
+                if (error) *error = QStringLiteral("发送失败");
+                return QString();
+            }
+            m_store->appendLocal(conv, id, text, m_net->userId());
+            return id;
+        };
+        cb.conversations = [this]() -> QJsonArray {
+            QJsonArray arr;
+            for (const QString &cid : m_store->conversationIds()) {
+                if (const Conversation *c = m_store->conversation(cid)) {
+                    arr.append(conversationToEvent(*c));
+                }
+            }
+            return arr;
+        };
+        cb.history = [this](const QString &conv, int limit) -> QJsonArray {
+            QJsonArray arr;
+            const Conversation *c = m_store->conversation(conv);
+            if (!c) return arr;
+            const int begin = qMax(0, c->messages.size() - limit);
+            for (int i = begin; i < c->messages.size(); ++i) {
+                const Message &m = c->messages.at(i);
+                arr.append(messageToEvent(m, conv, m_store->userName(m.sender)));
+            }
+            return arr;
+        };
+        cb.notify = [this](const QString &via, const QString &title, const QString &body) {
+            Q_UNUSED(via);
+            if (!m_tray || !QSystemTrayIcon::supportsMessages()) return;
+            m_tray->showMessage(title.isEmpty() ? QStringLiteral("插件通知") : title, body,
+                                QSystemTrayIcon::Information, 5000);
+        };
+        cb.setStatusBar = [this](const QString &slot, const QString &text, int ttlMs) {
+            Q_UNUSED(slot);
+            Q_UNUSED(ttlMs);
+            setStatusText(text);
+        };
+        m_plugins->setHostCallbacks(cb);
+    }
 
     buildUi();
     wireSignals();
@@ -357,15 +479,40 @@ void MainWindow::setupPluginMenu()
 
 void MainWindow::refreshPluginMenu()
 {
-    if (!m_serviceMenu) return;
+    QMenuBar *bar = menuBar();
+    if (!bar || !m_serviceMenu) return;
+
+    // 拆掉上一轮插件贡献的顶级菜单，避免刷新后重复
+    for (QMenu *menu : m_pluginTopMenus) {
+        bar->removeAction(menu->menuAction());
+        menu->deleteLater();
+    }
+    m_pluginTopMenus.clear();
+
     m_serviceMenu->clear();
+
+    // 按 menuTitle 分组；用 QStringList 记录声明顺序，QMap 的键序是按字母排的
+    QStringList groupOrder;
+    QMap<QString, QList<QPair<PluginInfo, PluginMenuItem>>> groups;
 
     bool anyItem = false;
 
     for (const PluginInfo &p : m_plugins->plugins()) {
-        // 插件显式声明了 ui.menu 就用它
         if (!p.menuItems.isEmpty()) {
+            // 声明了 menuTitle 的插件单独成顶级菜单
+            if (!p.menuTitle.isEmpty()) {
+                if (!groups.contains(p.menuTitle)) groupOrder.append(p.menuTitle);
+                for (const PluginMenuItem &item : p.menuItems) {
+                    groups[p.menuTitle].append(qMakePair(p, item));
+                }
+                continue;
+            }
+
             for (const PluginMenuItem &item : p.menuItems) {
+                if (item.label == QLatin1String("-")) {
+                    m_serviceMenu->addSeparator();
+                    continue;
+                }
                 QAction *act = m_serviceMenu->addAction(item.label, this, [this, p, item] {
                     runPluginMenuAction(p, item);
                 });
@@ -376,7 +523,7 @@ void MainWindow::refreshPluginMenu()
             continue;
         }
 
-        // 没有声明 ui 时，按类型给一个默认入口
+        // 没有声明 ui.menu 的 server 插件：给一个默认入口
         if (p.type == QLatin1String("server")) {
             const QString label = QStringLiteral("启动服务端（%1 %2）").arg(p.name, p.version);
             m_serviceMenu->addAction(label, this, [this, p] {
@@ -392,10 +539,36 @@ void MainWindow::refreshPluginMenu()
         }
     }
 
-    if (!anyItem) {
+    // 一个插件都没有时，明确告诉用户
+    if (m_plugins->count() == 0) {
         QAction *empty = m_serviceMenu->addAction(QStringLiteral("未安装插件"));
         empty->setEnabled(false);
         m_serviceMenu->addSeparator();
+    } else if (!anyItem) {
+        QAction *hint = m_serviceMenu->addAction(QStringLiteral("插件入口在独立菜单中"));
+        hint->setEnabled(false);
+        m_serviceMenu->addSeparator();
+    }
+
+    // 插件贡献的独立顶级菜单（例：hub 的「服务端」）
+    for (const QString &title : groupOrder) {
+        QMenu *menu = bar->addMenu(title);
+        const QList<QPair<PluginInfo, PluginMenuItem>> items = groups.value(title);
+        for (const auto &pair : items) {
+            const PluginInfo &p = pair.first;
+            const PluginMenuItem &item = pair.second;
+
+            if (item.label == QLatin1String("-")) {
+                menu->addSeparator();
+                continue;
+            }
+
+            QAction *act = menu->addAction(item.label, this, [this, p, item] {
+                runPluginMenuAction(p, item);
+            });
+            act->setToolTip(p.description.isEmpty() ? p.name : p.description);
+        }
+        m_pluginTopMenus.append(menu);
     }
 
     // 总是提供「打开插件目录」，方便手动管理
@@ -421,8 +594,37 @@ void MainWindow::runPluginMenuAction(const PluginInfo &plugin, const PluginMenuI
         return;
     }
 
+    if (action == QLatin1String("stop")) {
+        if (!m_plugins->isRunning(plugin.id)) {
+            setStatusText(QStringLiteral("%1 未在运行").arg(plugin.name));
+            return;
+        }
+        m_plugins->stop(plugin.id);
+        setStatusText(QStringLiteral("正在停止 %1…").arg(plugin.name));
+        return;
+    }
+
+    if (action == QLatin1String("restart")) {
+        QString err;
+        if (!m_plugins->restart(plugin.id, &err)) {
+            QMessageBox::warning(this, QStringLiteral("无法重启"), err);
+            return;
+        }
+        setStatusText(QStringLiteral("正在重启 %1…").arg(plugin.name));
+        return;
+    }
+
+    if (action == QLatin1String("status")) {
+        showPluginStatus(plugin);
+        return;
+    }
+
     if (action == QLatin1String("open")) {
-        const QString path = PluginManager::expandPath(item.target);
+        // 支持 %PLUGINDIR%：展开为插件自己的目录，插件无需知道安装位置
+        QString raw = item.target;
+        raw.replace(QStringLiteral("%PLUGINDIR%"), QDir::toNativeSeparators(plugin.dir),
+                    Qt::CaseInsensitive);
+        const QString path = PluginManager::expandPath(raw);
         if (path.isEmpty()) {
             QMessageBox::warning(this, QStringLiteral("打开失败"), QStringLiteral("插件未指定 target"));
             return;
@@ -443,6 +645,40 @@ void MainWindow::runPluginMenuAction(const PluginInfo &plugin, const PluginMenuI
     }
 
     setStatusText(QStringLiteral("未知的插件动作：%1").arg(item.action));
+}
+
+void MainWindow::showPluginStatus(const PluginInfo &plugin)
+{
+    const xpr::PluginState state = m_plugins->stateOf(plugin.id);
+    const qint64 pid = m_plugins->pidOf(plugin.id);
+
+    QStringList lines;
+    lines << QStringLiteral("名称：%1").arg(plugin.name);
+    lines << QStringLiteral("标识：%1").arg(plugin.id);
+    lines << QStringLiteral("版本：%1").arg(plugin.version.isEmpty() ? QStringLiteral("—") : plugin.version);
+    lines << QStringLiteral("状态：%1").arg(pluginStateLabel(state));
+    if (pid > 0) lines << QStringLiteral("进程：PID %1").arg(pid);
+    lines << QStringLiteral("目录：%1").arg(QDir::toNativeSeparators(plugin.dir));
+
+    const QStringList logs = m_plugins->logOf(plugin.id);
+    if (!logs.isEmpty()) {
+        lines << QString();
+        lines << QStringLiteral("最近日志：");
+        const int from = qMax(0, int(logs.size()) - 12);
+        for (int i = from; i < logs.size(); ++i) {
+            lines << QStringLiteral("  ") + logs.at(i);
+        }
+    } else if (state != xpr::PluginState::Ready && state != xpr::PluginState::Legacy) {
+        lines << QString();
+        lines << QStringLiteral("（没有运行日志，插件可能尚未启动）");
+    }
+
+    QMessageBox box(this);
+    box.setWindowTitle(QStringLiteral("运行状态"));
+    box.setIcon(QMessageBox::Information);
+    box.setText(lines.join(QLatin1Char('\n')));
+    box.setStandardButtons(QMessageBox::Ok);
+    box.exec();
 }
 
 void MainWindow::setupPluginPanels()
@@ -542,6 +778,17 @@ void MainWindow::openLogin()
 
 void MainWindow::onReady()
 {
+    // 事件上报（M2）：主程序只陈述事实，是否关心交给订阅的插件
+    if (m_plugins) {
+        QJsonObject user;
+        user.insert(QStringLiteral("id"), m_net->userId());
+        user.insert(QStringLiteral("name"), m_net->userName());
+
+        QJsonObject payload;
+        payload.insert(QStringLiteral("user"), user);
+        m_plugins->publish(QStringLiteral("auth.ok"), payload);
+    }
+
     setStatusText(QStringLiteral("已连接 · %1").arg(m_net->userName()));
     setWindowTitle(QStringLiteral("TYChat — %1").arg(m_net->userName()));
 
@@ -581,6 +828,12 @@ void MainWindow::onServerError(int code, const QString &message)
 
 void MainWindow::onStateChanged(NetClient::State state)
 {
+    if (m_plugins) {
+        QJsonObject payload;
+        payload.insert(QStringLiteral("state"), netStateName(state));
+        m_plugins->publish(QStringLiteral("conn.state"), payload);
+    }
+
     switch (state) {
     case NetClient::State::Connecting:
         setStatusText(QStringLiteral("连接中…"));
@@ -627,12 +880,23 @@ void MainWindow::refreshConversationList()
 
 void MainWindow::onConversationAdded(const QString &id)
 {
+    if (m_plugins) {
+        if (const Conversation *c = m_store->conversation(id)) {
+            m_plugins->publish(QStringLiteral("conv.created"), conversationToEvent(*c));
+        }
+    }
     Q_UNUSED(id);
     refreshConversationList();
 }
 
 void MainWindow::onConversationUpdated(const QString &id)
 {
+    if (m_plugins) {
+        if (const Conversation *c = m_store->conversation(id)) {
+            m_plugins->publish(QStringLiteral("conv.updated"), conversationToEvent(*c));
+        }
+    }
+
     for (int i = 0; i < m_convList->count(); ++i) {
         QListWidgetItem *item = m_convList->item(i);
         if (item->data(Qt::UserRole).toString() != id) continue;
@@ -697,6 +961,13 @@ void MainWindow::renderConversation(const QString &id)
 
 void MainWindow::onMessageAppended(const QString &channel, const Message &msg)
 {
+    if (m_plugins) {
+        const QString senderName = msg.mine ? m_net->userName() : m_store->userName(msg.sender);
+        m_plugins->publish(msg.mine ? QStringLiteral("chat.message.outbound")
+                                    : QStringLiteral("chat.message.inbound"),
+                           messageToEvent(msg, channel, senderName));
+    }
+
     const bool inBackground = !isVisible() || isMinimized();
     const bool otherConversation = (channel != m_currentConv);
 
@@ -843,6 +1114,12 @@ void MainWindow::onPresenceUpdated(const QJsonArray &users)
 {
     m_lastPresence = users;
     refreshMemberList(users);
+
+    if (m_plugins) {
+        QJsonObject payload;
+        payload.insert(QStringLiteral("users"), users);
+        m_plugins->publish(QStringLiteral("presence.changed"), payload);
+    }
 }
 
 void MainWindow::refreshMemberList(const QJsonArray &users)

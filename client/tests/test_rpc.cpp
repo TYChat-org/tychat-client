@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -9,6 +10,7 @@
 #include <QTimer>
 
 #include <cstdio>
+#include <functional>
 
 #include "xpr/Manifest.h"
 #include "xpr/PluginLog.h"
@@ -309,6 +311,114 @@ static void printSpawnDiagnostics()
                 piped ? "ok" : "fail", detached ? "ok" : "fail");
 }
 
+// ---------------------------------------------------------------------------
+// 端到端：真实示例插件（Node）跑完整协议闭环
+// ---------------------------------------------------------------------------
+
+static void testPingpongEndToEnd()
+{
+    const QString script = QDir(QCoreApplication::applicationDirPath())
+                               .absoluteFilePath(QStringLiteral("../../../examples/ExPlugin/pingpong/main.cjs"));
+    if (!QFileInfo::exists(script)) {
+        std::printf("[rpc] 跳过端到端测试（找不到示例插件）\n");
+        return;
+    }
+
+    QProcess proc;
+    proc.setProgram(QStringLiteral("node"));
+    proc.setArguments({script});
+    proc.start();
+    if (!proc.waitForStarted(3000)) {
+        std::printf("[rpc] 跳过端到端测试（node 不可用）\n");
+        return;
+    }
+
+    QByteArray buffer;
+    QStringList lines;
+
+    auto pump = [&] {
+        buffer += proc.readAllStandardOutput();
+        int nl = -1;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+            const QString line = QString::fromUtf8(buffer.left(nl)).trimmed();
+            buffer.remove(0, nl + 1);
+            if (!line.isEmpty()) lines.append(line);
+        }
+    };
+
+    auto waitFor = [&](const std::function<bool()> &pred, int timeoutMs) -> bool {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < timeoutMs) {
+            pump();
+            if (pred()) return true;
+            proc.waitForReadyRead(20);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        return false;
+    };
+
+    // 1. 插件启动后应主动发 plugin.hello
+    const bool gotHello = waitFor([&] {
+        for (const QString &l : lines) {
+            if (l.contains(QStringLiteral("plugin.hello"))) return true;
+        }
+        return false;
+    }, 4000);
+    CHECK(gotHello);
+
+    // 2. 内核回 host.welcome
+    proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"host.welcome\","
+               "\"params\":{\"apiVersion\":1}}\n");
+
+    // 3. 推一条 !ping 入站事件
+    QJsonObject message;
+    message.insert(QStringLiteral("id"), QStringLiteral("m1"));
+    message.insert(QStringLiteral("conversationId"), QStringLiteral("#general"));
+    message.insert(QStringLiteral("senderId"), QStringLiteral("u_1"));
+    message.insert(QStringLiteral("senderName"), QStringLiteral("张三"));
+    message.insert(QStringLiteral("text"), QStringLiteral("!ping"));
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("message"), message);
+
+    QJsonObject params;
+    params.insert(QStringLiteral("topic"), QStringLiteral("chat.message.inbound"));
+    params.insert(QStringLiteral("payload"), payload);
+
+    QJsonObject event;
+    event.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
+    event.insert(QStringLiteral("method"), QStringLiteral("host.event"));
+    event.insert(QStringLiteral("params"), params);
+
+    proc.write(QJsonDocument(event).toJson(QJsonDocument::Compact));
+    proc.write("\n");
+
+    // 4. 插件应调用 chat.sendAsUser 回 pong
+    const bool gotSend = waitFor([&] {
+        for (const QString &l : lines) {
+            if (l.contains(QStringLiteral("chat.sendAsUser"))) return true;
+        }
+        return false;
+    }, 4000);
+    CHECK(gotSend);
+
+    bool foundPong = false;
+    for (const QString &l : lines) {
+        if (!l.contains(QStringLiteral("chat.sendAsUser"))) continue;
+        const QJsonObject req = QJsonDocument::fromJson(l.toUtf8()).object();
+        const QJsonObject p = req.value(QStringLiteral("params")).toObject();
+        if (p.value(QStringLiteral("text")).toString() == QStringLiteral("pong")
+            && p.value(QStringLiteral("conversationId")).toString() == QStringLiteral("#general")) {
+            foundPong = true;
+        }
+    }
+    CHECK(foundPong);
+
+    proc.kill();
+    proc.waitForFinished(2000);
+}
+
 int runRpcTests()
 {
     printSpawnDiagnostics();
@@ -332,6 +442,7 @@ int runRpcTests()
     testProcessCleanExit();
     testProcessNonZeroExitIsCrash();
     testProcessKillNow();
+    testPingpongEndToEnd();
 
     std::printf("[rpc] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

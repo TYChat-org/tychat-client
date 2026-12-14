@@ -1,0 +1,100 @@
+#include "xpr/EventBus.h"
+
+#include <QDateTime>
+#include <QTimer>
+
+namespace xpr {
+
+EventBus::EventBus(QObject *parent)
+    : QObject(parent)
+{
+}
+
+void EventBus::subscribe(const QString &pluginId, const QStringList &topics)
+{
+    if (pluginId.isEmpty()) return;
+
+    // 覆盖式：先清掉旧订阅，避免清单变更后残留
+    unsubscribe(pluginId);
+
+    QSet<QString> set;
+    for (const QString &t : topics) {
+        if (t.isEmpty()) continue;
+        set.insert(t);
+        m_pluginsByTopic[t].insert(pluginId);
+    }
+    if (!set.isEmpty()) m_topicsByPlugin.insert(pluginId, set);
+}
+
+void EventBus::unsubscribe(const QString &pluginId)
+{
+    const auto it = m_topicsByPlugin.find(pluginId);
+    if (it == m_topicsByPlugin.end()) return;
+
+    for (const QString &topic : it.value()) {
+        auto pit = m_pluginsByTopic.find(topic);
+        if (pit == m_pluginsByTopic.end()) continue;
+        pit.value().remove(pluginId);
+        if (pit.value().isEmpty()) m_pluginsByTopic.erase(pit);
+    }
+    m_topicsByPlugin.erase(it);
+}
+
+bool EventBus::isSubscribed(const QString &pluginId, const QString &topic) const
+{
+    const auto it = m_topicsByPlugin.constFind(pluginId);
+    return it != m_topicsByPlugin.constEnd() && it.value().contains(topic);
+}
+
+QStringList EventBus::subscribersOf(const QString &topic) const
+{
+    return QStringList(m_pluginsByTopic.value(topic).values());
+}
+
+void EventBus::publish(const QString &topic, const QJsonObject &payload)
+{
+    if (topic.isEmpty()) return;
+    if (!m_pluginsByTopic.contains(topic)) return; // 没人订阅，直接丢弃
+
+    if (m_queue.size() >= kMaxQueued) {
+        m_queue.removeFirst(); // 丢最旧：宁可缺事件，也不让主线程被队列拖住
+        ++m_dropped;
+    }
+
+    Event ev;
+    ev.topic = topic;
+    ev.payload = payload;
+    ev.ts = QDateTime::currentMSecsSinceEpoch();
+    m_queue.append(ev);
+
+    if (!m_flushScheduled) {
+        m_flushScheduled = true;
+        QTimer::singleShot(0, this, &EventBus::flush);
+    }
+}
+
+void EventBus::flushNow()
+{
+    flush();
+}
+
+void EventBus::flush()
+{
+    m_flushScheduled = false;
+    if (m_queue.isEmpty()) return;
+
+    // 取走当前队列再派发：派发过程中新产生的事件留到下一轮，避免无限重入
+    const QVector<Event> pending = m_queue;
+    m_queue.clear();
+
+    for (const Event &ev : pending) {
+        const auto it = m_pluginsByTopic.constFind(ev.topic);
+        if (it == m_pluginsByTopic.constEnd()) continue;
+
+        for (const QString &pluginId : it.value()) {
+            emit deliver(pluginId, ev.topic, ev.payload);
+        }
+    }
+}
+
+} // namespace xpr

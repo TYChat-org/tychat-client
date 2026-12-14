@@ -67,6 +67,7 @@ private:
     void setupPluginMenu();
     void refreshPluginMenu();
     void runPluginMenuAction(const tychat::PluginInfo &plugin, const tychat::PluginMenuItem &item);
+    void showPluginStatus(const tychat::PluginInfo &plugin);
     void setupPluginPanels();
     void updateTrayUnread();
     void notifyNewMessage(const tychat::Message &msg);
@@ -81,6 +82,8 @@ private:
     PluginManager *m_plugins = nullptr;
     FileClient *m_files = nullptr;
     QMenu *m_serviceMenu = nullptr;
+    /** 插件贡献的独立顶级菜单（标题 → 菜单），刷新时整组重建 */
+    QList<QMenu *> m_pluginTopMenus;
     QPushButton *m_attachBtn = nullptr;
     QTabWidget *m_rightTabs = nullptr;
     QListWidget *m_memberList = nullptr;

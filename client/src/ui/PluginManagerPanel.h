@@ -47,10 +47,12 @@ private slots:
     void onRestart();
     void onPluginStateChanged(const QString &id, xpr::PluginState state, const QString &detail);
     void onPluginLogAppended(const QString &id, const QString &line, bool isError);
+    void onScanFinished(int validCount);
 
 private:
     void buildUi();
     void updateButtons();
+    void rebuildTable();
     void refreshStateColumn();
     void reloadLog();
     QString currentPluginDir() const;

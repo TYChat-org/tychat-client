@@ -414,7 +414,38 @@ maxLinesPerPlugin=2000
 
 **验收**：Hub 插件被主程序启动后，能在面板看到它真实的启动输出；点「停止」进程真的退出；手工 kill 后状态变 `Crashed`。
 
+### M1.5 · 异步扫描
+
+> 状态：**已完成（2026-12-14）**。
+>
+> 扫描与校验是纯 IO + 解析，原先同步跑在 UI 线程——面板每次刷新、每次启停后都要重扫，插件一多就会卡顿。
+>
+> - `Kernel::scanAsync()` 立即返回：目录列举在主线程（很快），**每个插件目录一个 `DirScanTask`** 丢进专用 `QThreadPool`（线程数 = min(核数, 4)）。
+> - 任务只做纯 IO/解析，不碰 Kernel 成员；结果经队列连接回主线程，由 `onDirScanned` 按 index 回填，保证合并顺序与目录排序一致。
+> - **generation 校验**：连续刷新时只有最后一批结果被采纳，过期任务直接丢弃。
+> - 合并逻辑（对账、去重、状态写回、依赖环检测）与同步 `scan()` **完全共用** `applyResults()`，不存在两套语义。
+> - `PluginManager::scanAsync()` + `scanStarted` / `scanFinished`；面板改为「正在扫描插件…」→ 完成信号后再重建表格。
+> - 析构时 `pool->clear()` + `waitForDone()`，避免回调打到已销毁对象。
+>
+> **实测（40 个合成插件）**：同步 29 ms / 异步 18 ms。
+> 结论：并行确有收益但量级很小（小文件 IO 在 SSD 上本来就快）；**异步的真正价值是不阻塞 UI**——
+> 插件数量增长、或插件目录位于机械盘/网络盘时，这个差距才真正拉开。
+
 ### M2 · 事件总线 + RPC
+
+> 状态：**已完成（2026-12-14）**。
+>
+> - `EventBus`：13 个主题，订阅式过滤（未订阅不发送），**非阻塞入队 + 下一轮事件循环派发**，队列上限 512 丢最旧，插件停止/崩溃/目录移除时自动退订。
+> - `RpcDispatcher`：实现 `plugin-api.md` 1.1 节的 12 个方法（`host.log` / `host.notify` / `conv.list` / `chat.history` / `chat.sendAsUser` / `ui.statusbar.set` / `ui.panel.update` / `host.config.*` / `host.storage.*` / `host.stop`），未实现方法回 `-32601`。
+> - 握手后自动订阅清单里的 `subscriptions`，并下发 `host.welcome`（含 apiVersion / 权限 / 能力 / 槽位）。
+> - `HostCallbacks` 注入：内核通过一组 `std::function` 调用主程序能力，**内核源码里不出现任何业务名词**。
+> - `MainWindow` 接入 5 个事件源：`auth.ok` / `conn.state` / `conv.created` / `conv.updated` / `presence.changed` / `chat.message.inbound|outbound`；payload 走白名单投影（`messageToEvent` / `conversationToEvent`），协议字段变化不会直接漏给插件。
+> - 示例插件 `examples/ExPlugin/pingpong/`：订阅 `chat.message.inbound`，收到 `!ping` 用 `chat.sendAsUser` 回 `pong`。
+>
+> **权限**：M2 只记录不拦截（`permissionNoted` 信号 + 日志），M4 才强制。
+> **`ui.panel.update`**：M2 只暂存数据并发出 `panelUpdated`，真正的渲染在 M3。
+>
+> 测试：`[m2] 22 项`（订阅过滤、退订、异步性、5 个 RPC 方法与 4 类错误码）。
 
 - `RpcChannel`（NDJSON 分帧、id 配对、超时）、`RpcDispatcher`（8.1 全部方法）、`EventBus`（9 节 13 主题）。
 - 示例插件 `pingpong`：订阅 `chat.message.inbound`，内容为 `!ping` 时 `chat.send("pong")`。

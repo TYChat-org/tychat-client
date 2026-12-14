@@ -101,6 +101,21 @@ void RpcChannel::cancelAll()
     m_pending.clear();
 }
 
+void RpcChannel::sendNotification(const QString &method, const QJsonValue &params)
+{
+    emit sendLine(encodeNotification(method, params));
+}
+
+void RpcChannel::sendResult(const QJsonValue &id, const QJsonValue &result)
+{
+    emit sendLine(encodeResult(id, result));
+}
+
+void RpcChannel::sendError(const QJsonValue &id, int code, const QString &message)
+{
+    emit sendLine(encodeError(id, code, message));
+}
+
 void RpcChannel::feed(const QByteArray &chunk)
 {
     m_buffer.append(chunk);

@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "xpr/HostCallbacks.h"
 #include "xpr/PluginState.h"
 
 namespace xpr {
@@ -18,6 +19,9 @@ namespace tychat {
  *
  * action 取值：
  *   launch   启动插件的 entry（默认）
+ *   stop     停止插件进程（受管插件）
+ *   restart  重启插件进程（受管插件）
+ *   status   弹出运行状态（状态、pid、最近日志）
  *   open     用系统默认程序打开 target（支持 %APPDATA% 等变量）
  *   url      用浏览器打开 target
  *   message  弹出提示框，target 是文本内容
@@ -60,6 +64,14 @@ struct PluginInfo
     bool valid = false;
     bool builtin = false; // 内置：无独立进程，由主程序渲染
 
+    /**
+     * 独立顶级菜单标题。
+     *
+     * 非空时 menuItems 不再挂到「服务」菜单，而是单独组成一个以该标题命名的
+     * 顶级菜单（如 "服务端"）。空字符串表示沿用旧行为。
+     */
+    QString menuTitle;
+
     QList<PluginMenuItem> menuItems;
     PluginPanel panel;
 };
@@ -86,6 +98,14 @@ public:
      * @returns 扫描到的合法插件数
      */
     int scan(const QString &appDir);
+
+    /**
+     * 异步扫描：立即返回，后台线程池并行校验插件目录。
+     * 完成后发 scanFinished，此时 plugins() 已是最新结果。
+     */
+    void scanAsync(const QString &appDir);
+
+    bool isScanning() const;
 
     QList<PluginInfo> plugins() const { return m_view; }
     int count() const;
@@ -124,14 +144,32 @@ public:
     /** 展开 %APPDATA%、%LOCALAPPDATA%、%PROGRAMFILES%、%USERPROFILE% 等变量 */
     static QString expandPath(const QString &path);
 
+    // ---- 事件与 RPC（M2）----
+
+    /**
+     * 注入主程序业务能力。必须在启动任何插件之前调用，
+     * 否则插件调用 chat.* / conv.list 会返回 -32004。
+     */
+    void setHostCallbacks(const xpr::HostCallbacks &callbacks);
+
+    /** 发布事件；只有订阅了该主题且已握手的插件会收到 */
+    void publish(const QString &topic, const QJsonObject &payload);
+
 signals:
     void scanned(int validCount);
+
+    /** 异步扫描开始 / 结束 */
+    void scanStarted();
+    void scanFinished(int validCount);
 
     /** 插件实例状态变化（Starting / Ready / Legacy / Crashed / Failed …） */
     void pluginStateChanged(const QString &id, xpr::PluginState state, const QString &detail);
     void pluginLogAppended(const QString &id, const QString &line, bool isError);
 
 private:
+    /** 把内核的清单重新投影到 v1 视图 */
+    void syncView();
+
     xpr::Kernel *m_kernel = nullptr;
     QList<PluginInfo> m_view;
 };

@@ -93,7 +93,8 @@ if ($isBackend) {
     $defines = @('-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG')
     $title = '服务端启动器'
 } elseif ($isTool) {
-    $scanDirs  = @('tools', 'src/core')
+    # 工具也走 PluginManager（门面委托 xpr::Kernel），故须带上 src/xpr
+    $scanDirs  = @('tools', 'src/core', 'src/xpr')
     $fileFilter = @("$ToolName.cpp")
     $exeName   = "tychat-$ToolName.exe"
     $libNames  = @('-lQt6Core', '-lQt6Network')
@@ -215,10 +216,52 @@ Write-Host '[5/5] 链接 ...' -ForegroundColor Cyan
 $exe    = "$BinRel/$exeName"
 $libDir = (Join-Path $QtDir 'lib').Replace('\', '/')
 $libs   = @('-L', $libDir) + $libNames + $extraFlag
-& $Gpp $objects.ToArray() '-o' $exe @libs
+
+# 用响应文件传对象列表：命令行参数过长或 PowerShell 数组展开异常时，
+# ld 会静默丢掉一部分 .o，表现为莫名其妙的 undefined reference。
+$rspRel = "$ObjRel/link.rsp"
+$rspLines = foreach ($o in $objects) { '"' + $o.Replace('\', '/') + '"' }
+Set-Content -Path $rspRel -Value $rspLines -Encoding ascii
+& $Gpp "@$rspRel" '-o' $exe @libs
 if ($LASTEXITCODE -ne 0) { throw '链接失败' }
 
 $fullExe = Join-Path $ClientDir $exe
 $size = (Get-Item $fullExe).Length / 1KB
 Write-Host ''
 Write-Host "构建成功: $fullExe ($([math]::Round($size, 1)) KB)" -ForegroundColor Green
+
+# ---------------------------------------------------------------------------
+# 主客户端：确保 build/client/bin 自带 Qt 运行库
+#
+# 不部署的话直接双击 exe 会弹「no Qt platform plugin could be initialized」，
+# 因为 bin 目录里没有 platforms/qwindows.dll。部署走 ASCII 暂存目录，
+# 规避 windeployqt 在中文路径下的老问题；已有 platforms 目录时跳过（省时间）。
+# ---------------------------------------------------------------------------
+if (-not $isTest -and -not $isTool -and -not $isBackend) {
+    $binAbs = Join-Path $ClientDir $BinRel
+    if (-not (Test-Path (Join-Path $binAbs 'platforms/qwindows.dll'))) {
+        Write-Host '[+] 首次部署 Qt 运行库到 bin ...' -ForegroundColor Cyan
+        $windeploy = Join-Path $QtDir 'bin\windeployqt.exe'
+        if (-not (Test-Path $windeploy)) {
+            Write-Warning "缺少 windeployqt，跳过部署：$windeploy"
+        } else {
+            $stage = Join-Path $env:TEMP 'tychat-deploy-dev'
+            if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-Item $fullExe (Join-Path $stage 'tychat.exe')
+            Push-Location $stage
+            try {
+                & $windeploy '--release' '--no-translations' '--no-system-d3d-compiler' `
+                    '--no-opengl-sw' '--no-quick-import' '--verbose' '0' 'tychat.exe'
+                if ($LASTEXITCODE -ne 0) { throw "windeployqt 失败（退出码 $LASTEXITCODE）" }
+            } finally {
+                Pop-Location
+            }
+            Get-ChildItem -Path $stage | ForEach-Object {
+                Copy-Item $_.FullName (Join-Path $binAbs $_.Name) -Recurse -Force
+            }
+            Remove-Item -Recurse -Force $stage
+            Write-Host '      完成，可以直接运行 build/client/bin/tychat.exe' -ForegroundColor DarkGray
+        }
+    }
+}

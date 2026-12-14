@@ -9,7 +9,9 @@ int runNetclientTests();
 int runDiscoveryTests();
 int runSessionTests();
 int runPluginTests();
+int runPluginMenuTests();
 int runRpcTests();
+int runM2Tests();
 int runFileClientTests();
 int runRenderTests();
 
@@ -30,7 +32,9 @@ int main(int argc, char **argv)
     failures += runDiscoveryTests();
     failures += runSessionTests();
     failures += runPluginTests();
+    failures += runPluginMenuTests();
     failures += runRpcTests();
+    failures += runM2Tests();
     failures += runFileClientTests();
     failures += runRenderTests();
 

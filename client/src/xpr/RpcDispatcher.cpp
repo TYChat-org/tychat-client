@@ -1,0 +1,262 @@
+#include "xpr/RpcDispatcher.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QSettings>
+#include <QStandardPaths>
+
+#include "plugin-api.h"
+#include "xpr/Manifest.h"
+#include "xpr/PluginLog.h"
+#include "xpr/RpcChannel.h"
+
+namespace xpr {
+
+namespace {
+
+void appendLog(PluginLog *log, const QString &pluginId, const QString &line, bool isError)
+{
+    if (log) log->append(pluginId, line, isError);
+}
+
+} // namespace
+
+RpcDispatcher::RpcDispatcher(QObject *parent)
+    : QObject(parent)
+{
+}
+
+bool RpcDispatcher::notePermission(const QString &pluginId, const QString &permission,
+                                   const Manifest &manifest, const QString &method)
+{
+    if (manifest.permissions.contains(permission)) return true;
+
+    // M2：只记账不拦截（评审 P1-2 的过渡策略）
+    emit permissionNoted(pluginId, permission);
+    appendLog(m_log, pluginId,
+              QStringLiteral("[权限] %1 调用了需要 %2 的方法（%3），当前版本仅记录不拦截")
+                  .arg(pluginId, permission, method),
+              false);
+    return false;
+}
+
+QString RpcDispatcher::storagePath(const QString &pluginId) const
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return QDir(base).absoluteFilePath(QStringLiteral("plugins/%1/storage.json").arg(pluginId));
+}
+
+void RpcDispatcher::handle(const QString &pluginId, const QString &method, const QJsonValue &id,
+                           const QJsonObject &params, RpcChannel *channel, const Manifest &manifest)
+{
+    if (!channel) return;
+
+    // ---- host.log ----
+    if (method == QLatin1String(methods::kHostLog)) {
+        const QString level = params.value(QStringLiteral("level")).toString();
+        const QString message = params.value(QStringLiteral("message")).toString();
+        appendLog(m_log, pluginId, QStringLiteral("[%1] %2").arg(level.isEmpty() ? QStringLiteral("info") : level, message),
+                  level == QLatin1String("error") || level == QLatin1String("warn"));
+        channel->sendResult(id, QJsonObject());
+        return;
+    }
+
+    // ---- host.notify ----
+    if (method == QLatin1String(methods::kHostNotify)) {
+        notePermission(pluginId, permissions::kNotify, manifest, method);
+        if (!m_callbacks.notify) {
+            channel->sendError(id, errors::kInvalidState, QStringLiteral("宿主未提供通知能力"));
+            return;
+        }
+        const QString title = params.value(QStringLiteral("title")).toString();
+        const QString body = params.value(QStringLiteral("body")).toString();
+        if (title.isEmpty() && body.isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 title/body"));
+            return;
+        }
+        m_callbacks.notify(pluginId, title, body);
+        channel->sendResult(id, QJsonObject());
+        return;
+    }
+
+    // ---- conv.list ----
+    if (method == QLatin1String(methods::kConvList)) {
+        notePermission(pluginId, permissions::kChatRead, manifest, method);
+        QJsonObject result;
+        result.insert(QStringLiteral("conversations"),
+                      m_callbacks.conversations ? m_callbacks.conversations() : QJsonArray());
+        channel->sendResult(id, result);
+        return;
+    }
+
+    // ---- chat.history ----
+    if (method == QLatin1String(methods::kChatHistory)) {
+        notePermission(pluginId, permissions::kChatRead, manifest, method);
+        const QString conv = params.value(QStringLiteral("conversationId")).toString();
+        if (conv.isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 conversationId"));
+            return;
+        }
+        int limit = params.value(QStringLiteral("limit")).toInt(50);
+        if (limit <= 0) limit = 50;
+        if (limit > 200) limit = 200;
+
+        QJsonObject result;
+        result.insert(QStringLiteral("messages"),
+                      m_callbacks.history ? m_callbacks.history(conv, limit) : QJsonArray());
+        channel->sendResult(id, result);
+        return;
+    }
+
+    // ---- chat.sendAsUser ----
+    if (method == QLatin1String(methods::kChatSendAsUser)) {
+        notePermission(pluginId, permissions::kChatSendAsUser, manifest, method);
+
+        const QString conv = params.value(QStringLiteral("conversationId")).toString();
+        const QString text = params.value(QStringLiteral("text")).toString();
+        if (conv.isEmpty() || text.trimmed().isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams,
+                               QStringLiteral("缺 conversationId 或 text"));
+            return;
+        }
+        if (!m_callbacks.sendMessage) {
+            channel->sendError(id, errors::kInvalidState, QStringLiteral("宿主未提供发送能力"));
+            return;
+        }
+
+        QString err;
+        const QString messageId = m_callbacks.sendMessage(conv, text, pluginId, &err);
+        if (messageId.isEmpty()) {
+            channel->sendError(id, errors::kInvalidState,
+                               err.isEmpty() ? QStringLiteral("发送失败") : err);
+            return;
+        }
+
+        QJsonObject result;
+        result.insert(QStringLiteral("id"), messageId);
+        result.insert(QStringLiteral("seq"), 0); // ack 后才有真实 seq
+        channel->sendResult(id, result);
+
+        appendLog(m_log, pluginId,
+                  QStringLiteral("[chat] 代发消息 → %1（via=%2）").arg(conv, pluginId), false);
+        return;
+    }
+
+    // ---- ui.statusbar.set ----
+    if (method == QLatin1String(methods::kUiStatusBarSet)) {
+        const QString slot = params.value(QStringLiteral("slot")).toString();
+        if (slot != QLatin1String(slotIds::kStatusBarLeft)
+            && slot != QLatin1String(slotIds::kStatusBarRight)) {
+            channel->sendError(id, errors::kInvalidParams, QStringLiteral("slot 非法"));
+            return;
+        }
+        if (!m_callbacks.setStatusBar) {
+            channel->sendError(id, errors::kInvalidState, QStringLiteral("宿主未提供状态栏能力"));
+            return;
+        }
+        m_callbacks.setStatusBar(slot, params.value(QStringLiteral("text")).toString(),
+                                 params.value(QStringLiteral("ttlMs")).toInt());
+        channel->sendResult(id, QJsonObject());
+        return;
+    }
+
+    // ---- ui.panel.update ----
+    if (method == QLatin1String(methods::kUiPanelUpdate)) {
+        const QString panelId = params.value(QStringLiteral("panelId")).toString();
+        if (panelId.isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 panelId"));
+            return;
+        }
+        emit panelUpdated(pluginId, params);
+        channel->sendResult(id, QJsonObject());
+        return;
+    }
+
+    // ---- host.config.get / set ----
+    if (method == QLatin1String(methods::kHostConfigGet)) {
+        const QString key = params.value(QStringLiteral("key")).toString();
+        if (key.isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 key"));
+            return;
+        }
+        QSettings s;
+        const QString path = QStringLiteral("plugins/%1/%2").arg(pluginId, key);
+        QJsonObject result;
+        result.insert(QStringLiteral("value"), QJsonValue::fromVariant(s.value(path)));
+        channel->sendResult(id, result);
+        return;
+    }
+
+    if (method == QLatin1String(methods::kHostConfigSet)) {
+        const QString key = params.value(QStringLiteral("key")).toString();
+        if (key.isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 key"));
+            return;
+        }
+        QSettings s;
+        s.setValue(QStringLiteral("plugins/%1/%2").arg(pluginId, key),
+                   params.value(QStringLiteral("value")).toVariant());
+        channel->sendResult(id, QJsonObject());
+        return;
+    }
+
+    // ---- host.storage.get / set ----
+    if (method == QLatin1String(methods::kHostStorageGet)
+        || method == QLatin1String(methods::kHostStorageSet)) {
+        const bool write = (method == QLatin1String(methods::kHostStorageSet));
+        notePermission(pluginId,
+                       write ? permissions::kFsWriteAppData : permissions::kFsReadAppData,
+                       manifest, method);
+
+        const QString key = params.value(QStringLiteral("key")).toString();
+        if (key.isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 key"));
+            return;
+        }
+
+        const QString path = storagePath(pluginId);
+        QJsonObject store;
+        {
+            QFile f(path);
+            if (f.open(QIODevice::ReadOnly)) {
+                const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+                if (doc.isObject()) store = doc.object();
+                f.close();
+            }
+        }
+
+        if (!write) {
+            QJsonObject result;
+            result.insert(QStringLiteral("value"), store.value(key));
+            channel->sendResult(id, result);
+            return;
+        }
+
+        store.insert(key, params.value(QStringLiteral("value")));
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            channel->sendError(id, errors::kInvalidState, QStringLiteral("无法写入插件存储"));
+            return;
+        }
+        f.write(QJsonDocument(store).toJson(QJsonDocument::Compact));
+        f.close();
+        channel->sendResult(id, QJsonObject());
+        return;
+    }
+
+    // ---- host.stop ----
+    if (method == QLatin1String(methods::kHostStop)) {
+        emit stopRequested(pluginId);
+        channel->sendResult(id, QJsonObject());
+        return;
+    }
+
+    // ---- 未知方法 ----
+    channel->sendError(id, errors::kMethodNotFound,
+                       QStringLiteral("未实现的方法：%1").arg(method));
+}
+
+} // namespace xpr

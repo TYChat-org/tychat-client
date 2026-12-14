@@ -1,19 +1,76 @@
 #include "xpr/Kernel.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
+#include <QMetaObject>
+#include <QPointer>
+#include <QProcess>
+#include <QRunnable>
 #include <QSet>
 #include <QStringList>
+#include <QThread>
+#include <QThreadPool>
 
 #include <functional>
+#include <utility>
 
 #include "plugin-api.h"
+#include "xpr/EventBus.h"
 #include "xpr/ManifestValidator.h"
 #include "xpr/PluginLog.h"
 #include "xpr/ProcessHost.h"
+#include "xpr/RpcChannel.h"
+#include "xpr/RpcDispatcher.h"
 
 namespace xpr {
+
+namespace {
+
+/**
+ * 后台任务：校验单个插件目录。
+ *
+ * 只做纯 IO/解析（读清单、canonical 路径、sha256），不碰 Kernel 的成员；
+ * 结果通过队列连接回到主线程，由 Kernel::onDirScanned 汇总。
+ */
+class DirScanTask : public QRunnable
+{
+public:
+    DirScanTask(const QPointer<Kernel> &kernel, int generation, int index, const QString &dir)
+        : m_kernel(kernel)
+        , m_generation(generation)
+        , m_index(index)
+        , m_dir(dir)
+    {
+        setAutoDelete(true);
+    }
+
+    void run() override
+    {
+        QString reason;
+        Manifest manifest = validatePluginDir(m_dir, &reason);
+
+        const QPointer<Kernel> kernel = m_kernel;
+        if (!kernel) return;
+
+        QMetaObject::invokeMethod(
+            kernel.data(),
+            [kernel, gen = m_generation, idx = m_index, manifest, reason]() {
+                if (kernel) kernel->onDirScanned(gen, idx, manifest, reason);
+            },
+            Qt::QueuedConnection);
+    }
+
+private:
+    QPointer<Kernel> m_kernel;
+    int m_generation;
+    int m_index;
+    QString m_dir;
+};
+
+} // namespace
 
 Kernel::Kernel(QObject *parent)
     : QObject(parent)
@@ -23,10 +80,33 @@ Kernel::Kernel(QObject *parent)
             [this](const QString &id, const QString &line, bool isError) {
                 emit pluginLogAppended(id, line, isError);
             });
+
+    // 专用线程池：扫描是 IO 密集，4 线程足以覆盖磁盘并发度，再多只会互相排队
+    m_pool = new QThreadPool(this);
+    m_pool->setMaxThreadCount(qBound(1, QThread::idealThreadCount(), 4));
+
+    // ---- 事件总线与 RPC 分发（M2）----
+    m_bus = new EventBus(this);
+    connect(m_bus, &EventBus::deliver, this, &Kernel::deliverEvent);
+
+    m_dispatcher = new RpcDispatcher(this);
+    m_dispatcher->setLog(m_log);
+    connect(m_dispatcher, &RpcDispatcher::panelUpdated, this,
+            [this](const QString &id, const QJsonObject &payload) {
+                emit panelUpdated(id, payload);
+            });
+    connect(m_dispatcher, &RpcDispatcher::stopRequested, this, [this](const QString &id) {
+        m_log->append(id, QStringLiteral("[内核] 插件请求停止自己"));
+        stop(id);
+    });
 }
 
 Kernel::~Kernel()
 {
+    if (m_pool) {
+        m_pool->clear();            // 丢弃尚未开始的任务
+        m_pool->waitForDone(5000);  // 等在跑的任务收尾，避免回调打到已析构对象
+    }
     stopAll();
 }
 
@@ -44,10 +124,104 @@ bool Kernel::pluginDirExists(const QString &appDir)
 // 扫描与对账
 // ---------------------------------------------------------------------------
 
+QList<QString> Kernel::enumeratePluginDirs(const QString &appDir)
+{
+    QList<QString> out;
+
+    const QString base = pluginDirOf(appDir);
+    QDir dir(base);
+    if (!dir.exists()) return out;
+
+    const QFileInfoList subs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QFileInfo &sub : subs) {
+        const QString folderName = sub.fileName();
+
+        // 跳过隐藏目录（含 .backups）与被禁用的插件（目录名加 _disabled_ 前缀）
+        if (folderName.startsWith(QLatin1Char('.'))) continue;
+        if (folderName.startsWith(QStringLiteral("_disabled_"), Qt::CaseInsensitive)) continue;
+
+        const QString manifest = QDir(sub.absoluteFilePath()).absoluteFilePath(QStringLiteral("plugin.json"));
+        if (!QFileInfo::exists(manifest)) continue;
+
+        out.append(sub.absoluteFilePath());
+    }
+    return out;
+}
+
 int Kernel::scan(const QString &appDir)
 {
+    // 作废进行中的异步扫描：同步调用意味着调用方要立刻拿到结果
+    ++m_scanGeneration;
+    m_scanning = false;
+
+    const QList<QString> dirs = enumeratePluginDirs(appDir);
+
+    QVector<DirResult> batch(dirs.size());
+    for (int i = 0; i < dirs.size(); ++i) {
+        batch[i].dir = dirs[i];
+        batch[i].manifest = validatePluginDir(dirs[i], &batch[i].reason);
+        batch[i].ready = true;
+    }
+
+    applyResults(batch);
+    emit scanned(count());
+    return count();
+}
+
+void Kernel::scanAsync(const QString &appDir)
+{
+    const int generation = ++m_scanGeneration;
+
+    const QList<QString> dirs = enumeratePluginDirs(appDir);
+
+    m_scanSlots.clear();
+    m_scanSlots.resize(dirs.size());
+    for (int i = 0; i < dirs.size(); ++i) m_scanSlots[i].dir = dirs[i];
+
+    m_pendingScanCount = dirs.size();
+    m_scanning = true;
+    emit scanStarted();
+
+    if (dirs.isEmpty()) {
+        finishAsyncScan(generation);
+        return;
+    }
+
+    // 每个目录一个任务，结果按 index 回填，保证合并顺序与目录排序一致
+    const QPointer<Kernel> self(this);
+    for (int i = 0; i < dirs.size(); ++i) {
+        m_pool->start(new DirScanTask(self, generation, i, dirs[i]));
+    }
+}
+
+void Kernel::onDirScanned(int generation, int index, Manifest manifest, const QString &reason)
+{
+    if (generation != m_scanGeneration) return; // 过期批次，丢弃
+    if (index < 0 || index >= m_scanSlots.size()) return;
+
+    m_scanSlots[index].manifest = std::move(manifest);
+    m_scanSlots[index].reason = reason;
+    m_scanSlots[index].ready = true;
+
+    if (--m_pendingScanCount > 0) return;
+    finishAsyncScan(generation);
+}
+
+void Kernel::finishAsyncScan(int generation)
+{
+    if (generation != m_scanGeneration) return;
+
+    m_scanning = false;
+    applyResults(m_scanSlots);
+
+    emit scanned(count());
+    emit scanFinished(count());
+}
+
+void Kernel::applyResults(const QVector<DirResult> &batch)
+{
     // 增量对账（reconcile）：不能简单清空重建。
-    // PluginManagerPanel 每次刷新都会调用 scan()，清空会把运行中的实例变成孤儿。
+    // 面板每次刷新都会扫描，清空会把运行中的实例变成孤儿。
     QHash<QString, Manifest> previous;
     for (const Manifest &m : m_manifests) previous.insert(m.id, m);
 
@@ -55,52 +229,36 @@ int Kernel::scan(const QString &appDir)
     m_rejections.clear();
     m_removedIds.clear();
 
-    const QString base = pluginDirOf(appDir);
-    QDir dir(base);
-    if (dir.exists()) {
-        const QFileInfoList subs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-        for (const QFileInfo &sub : subs) {
-            const QString folderName = sub.fileName();
+    for (const DirResult &slot : batch) {
+        if (!slot.ready) continue;
 
-            // 跳过隐藏目录（含 .backups）与被禁用的插件（目录名加 _disabled_ 前缀）
-            if (folderName.startsWith(QLatin1Char('.'))) continue;
-            if (folderName.startsWith(QStringLiteral("_disabled_"), Qt::CaseInsensitive)) continue;
-
-            const QString manifest = QDir(sub.absoluteFilePath()).absoluteFilePath(QStringLiteral("plugin.json"));
-            if (!QFileInfo::exists(manifest)) continue;
-
-            QString reason;
-            Manifest m = validatePluginDir(sub.absoluteFilePath(), &reason);
-
-            if (!m.valid) {
-                const Rejection r{ sub.absoluteFilePath(), m.error.isEmpty() ? reason : m.error };
-                m_rejections.append(r);
-                emit manifestRejected(r.dir, r.reason);
-                continue;
-            }
-
-            if (findByIdPtr(m.id) != nullptr) {
-                const Rejection r{ sub.absoluteFilePath(),
-                                   QStringLiteral("插件 id 重复：%1").arg(m.id) };
-                m_rejections.append(r);
-                emit manifestRejected(r.dir, r.reason);
-                continue;
-            }
-
-            // 同一 id：清单没变就保留实例状态；变了标记 NeedsRestart
-            const auto it = previous.constFind(m.id);
-            if (it != previous.constEnd()) {
-                if (it->manifestHash == m.manifestHash) {
-                    m.state = it->state;
-                } else {
-                    m.state = PluginState::NeedsRestart;
-                }
-            } else {
-                m.state = PluginState::Armed;
-            }
-
-            m_manifests.append(m);
+        const Manifest &m = slot.manifest;
+        if (!m.valid) {
+            const Rejection r{ slot.dir, m.error.isEmpty() ? slot.reason : m.error };
+            m_rejections.append(r);
+            emit manifestRejected(r.dir, r.reason);
+            continue;
         }
+
+        if (findByIdPtr(m.id) != nullptr) {
+            const Rejection r{ slot.dir, QStringLiteral("插件 id 重复：%1").arg(m.id) };
+            m_rejections.append(r);
+            emit manifestRejected(r.dir, r.reason);
+            continue;
+        }
+
+        // 同一 id：清单没变就保留实例状态；变了标记 NeedsRestart
+        Manifest entry = m;
+        const auto it = previous.constFind(entry.id);
+        if (it != previous.constEnd()) {
+            entry.state = (it->manifestHash == entry.manifestHash)
+                              ? it->state
+                              : PluginState::NeedsRestart;
+        } else {
+            entry.state = PluginState::Armed;
+        }
+
+        m_manifests.append(entry);
     }
 
     // 目录消失的插件：记录 id，并停止仍在运行的进程
@@ -113,6 +271,7 @@ int Kernel::scan(const QString &appDir)
             host->killNow();
             host->deleteLater();
         }
+        m_bus->unsubscribe(it.key());
     }
 
     // 把运行中实例的真实状态写回清单（NeedsRestart 是待办提醒，不被覆盖）
@@ -122,10 +281,6 @@ int Kernel::scan(const QString &appDir)
     }
 
     rejectDependencyCycles();
-
-    const int valid = int(m_manifests.size());
-    emit scanned(valid);
-    return valid;
 }
 
 void Kernel::rejectDependencyCycles()
@@ -284,12 +439,24 @@ bool Kernel::start(const QString &id, QString *error)
 
     connect(host, &ProcessHost::stateChanged, this,
             [this, id](PluginState state, const QString &detail) {
+                // 进程不再可通信时立刻退订，避免往已关闭的通道写事件
+                if (state == PluginState::Stopped || state == PluginState::Crashed
+                    || state == PluginState::Failed || state == PluginState::Legacy) {
+                    m_bus->unsubscribe(id);
+                }
                 updateState(id, state);
                 emit pluginStateChanged(id, state, detail);
             });
     connect(host, &ProcessHost::handshaked, this,
             [this, id](const QJsonObject &hello) {
+                onHandshake(id, hello);
                 emit pluginHandshaked(id, hello);
+            });
+    connect(host, &ProcessHost::rpcRequest, this,
+            [this, id](const QString &method, const QJsonValue &reqId, const QJsonObject &params) {
+                ProcessHost *h = m_hosts.value(id);
+                if (!h || !h->channel()) return;
+                m_dispatcher->handle(id, method, reqId, params, h->channel(), findById(id));
             });
     connect(host, &ProcessHost::rpcNotification, this,
             [this, id](const QString &method, const QJsonObject &params) {
@@ -312,7 +479,72 @@ bool Kernel::startByDir(const QString &dir, QString *error)
 
 void Kernel::stop(const QString &id)
 {
+    m_bus->unsubscribe(id);
     if (ProcessHost *host = m_hosts.value(id)) host->stop();
+}
+
+// ---------------------------------------------------------------------------
+// 事件与 RPC（M2）
+// ---------------------------------------------------------------------------
+
+void Kernel::setHostCallbacks(const HostCallbacks &callbacks)
+{
+    m_callbacks = callbacks;
+    m_dispatcher->setCallbacks(callbacks);
+}
+
+void Kernel::publish(const QString &topic, const QJsonObject &payload)
+{
+    m_bus->publish(topic, payload);
+}
+
+void Kernel::onHandshake(const QString &id, const QJsonObject &hello)
+{
+    Q_UNUSED(hello);
+
+    const Manifest *m = findByIdPtr(id);
+    if (m == nullptr) return;
+
+    // 1. 按清单订阅事件
+    m_bus->subscribe(id, m->subscriptions);
+
+    // 2. 下发 host.welcome
+    ProcessHost *host = m_hosts.value(id);
+    if (!host || !host->channel()) return;
+
+    QJsonObject params;
+    params.insert(QStringLiteral("apiVersion"), kApiVersion);
+    params.insert(QStringLiteral("pluginId"), id);
+    params.insert(QStringLiteral("permissions"), QJsonArray::fromStringList(m->permissions));
+    params.insert(QStringLiteral("capabilities"), QJsonArray::fromStringList(m->capabilities));
+
+    const QStringList slotNames = {
+        QString::fromLatin1(slotIds::kMenuServices),
+        QString::fromLatin1(slotIds::kMenuTray),
+        QString::fromLatin1(slotIds::kTabsRight),
+        QString::fromLatin1(slotIds::kStatusBarLeft),
+        QString::fromLatin1(slotIds::kStatusBarRight),
+        QString::fromLatin1(slotIds::kComposerToolbar),
+    };
+    params.insert(QStringLiteral("slots"), QJsonArray::fromStringList(slotNames));
+
+    host->channel()->sendNotification(QString::fromLatin1(methods::kHostWelcome), params);
+
+    m_log->append(id, QStringLiteral("[内核] 握手完成，已订阅 %1 个主题")
+                          .arg(m->subscriptions.size()));
+}
+
+void Kernel::deliverEvent(const QString &pluginId, const QString &topic, const QJsonObject &payload)
+{
+    ProcessHost *host = m_hosts.value(pluginId);
+    if (!host || !host->channel()) return;
+
+    QJsonObject params;
+    params.insert(QStringLiteral("topic"), topic);
+    params.insert(QStringLiteral("payload"), payload);
+    params.insert(QStringLiteral("ts"), QDateTime::currentMSecsSinceEpoch());
+
+    host->channel()->sendNotification(QString::fromLatin1(methods::kHostEvent), params);
 }
 
 bool Kernel::restart(const QString &id, QString *error)

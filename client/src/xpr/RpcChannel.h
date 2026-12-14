@@ -46,6 +46,11 @@ public:
     /** 进程退出时清空未完成调用（不触发超时信号） */
     void cancelAll();
 
+    // ---- 主动发送（内核 → 插件）----
+    void sendNotification(const QString &method, const QJsonValue &params = QJsonValue());
+    void sendResult(const QJsonValue &id, const QJsonValue &result = QJsonValue());
+    void sendError(const QJsonValue &id, int code, const QString &message);
+
     /** 喂入插件 stdout 的原始字节 */
     void feed(const QByteArray &chunk);
 

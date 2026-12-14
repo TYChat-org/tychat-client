@@ -65,6 +65,8 @@ PluginManagerPanel::PluginManagerPanel(PluginManager *manager, QWidget *parent)
                 this, &PluginManagerPanel::onPluginStateChanged);
         connect(m_mgr, &PluginManager::pluginLogAppended,
                 this, &PluginManagerPanel::onPluginLogAppended);
+        connect(m_mgr, &PluginManager::scanFinished,
+                this, &PluginManagerPanel::onScanFinished);
     }
 }
 
@@ -165,8 +167,22 @@ QString PluginManagerPanel::pluginBaseDir()
 
 void PluginManagerPanel::refresh()
 {
-    m_mgr->scan(QCoreApplication::applicationDirPath());
+    if (!m_mgr) return;
 
+    // 扫描/校验是 IO 密集操作：交给内核在后台线程池里并行做，
+    // 面板先给出反馈，等 scanFinished 再重建表格。
+    m_hint->setText(QStringLiteral("正在扫描插件…"));
+    m_mgr->scanAsync(QCoreApplication::applicationDirPath());
+}
+
+void PluginManagerPanel::onScanFinished(int validCount)
+{
+    Q_UNUSED(validCount);
+    rebuildTable();
+}
+
+void PluginManagerPanel::rebuildTable()
+{
     // 同时把被禁用的插件也列出来（带状态标记）
     QDir base(pluginBaseDir());
     QList<QPair<QString, QString>> disabled; // id/name -> dirName

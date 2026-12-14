@@ -26,6 +26,7 @@ PluginInfo projectToLegacy(const xpr::Manifest &m)
     info.valid = m.valid;
     info.builtin = (m.runtimeType == xpr::RuntimeType::InProcess);
     info.entry = m.isProcess() ? m.entry : QString();
+    info.menuTitle = m.menuTitle;
 
     for (const xpr::MenuContribution &c : m.menus) {
         PluginMenuItem item;
@@ -65,19 +66,41 @@ PluginManager::PluginManager(QObject *parent)
             [this](const QString &id, const QString &line, bool isError) {
                 emit pluginLogAppended(id, line, isError);
             });
+
+    // 异步扫描：内核对账完成后再投影视图，避免上层读到半成品
+    connect(m_kernel, &xpr::Kernel::scanStarted, this, [this] {
+        emit scanStarted();
+    });
+    connect(m_kernel, &xpr::Kernel::scanFinished, this, [this](int validCount) {
+        syncView();
+        emit scanFinished(validCount);
+    });
+}
+
+void PluginManager::syncView()
+{
+    m_view.clear();
+    for (const xpr::Manifest &m : m_kernel->manifests()) {
+        m_view.append(projectToLegacy(m));
+    }
 }
 
 int PluginManager::scan(const QString &appDir)
 {
-    m_view.clear();
-
     const int valid = m_kernel->scan(appDir);
-    for (const xpr::Manifest &m : m_kernel->manifests()) {
-        m_view.append(projectToLegacy(m));
-    }
-
+    syncView();
     emit scanned(valid);
     return valid;
+}
+
+void PluginManager::scanAsync(const QString &appDir)
+{
+    m_kernel->scanAsync(appDir);
+}
+
+bool PluginManager::isScanning() const
+{
+    return m_kernel->isScanning();
 }
 
 int PluginManager::count() const
@@ -154,6 +177,16 @@ QStringList PluginManager::logOf(const QString &id) const
 QString PluginManager::expandPath(const QString &path)
 {
     return xpr::Kernel::expandPath(path);
+}
+
+void PluginManager::setHostCallbacks(const xpr::HostCallbacks &callbacks)
+{
+    m_kernel->setHostCallbacks(callbacks);
+}
+
+void PluginManager::publish(const QString &topic, const QJsonObject &payload)
+{
+    m_kernel->publish(topic, payload);
 }
 
 } // namespace tychat

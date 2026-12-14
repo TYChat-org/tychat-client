@@ -107,6 +107,13 @@ struct Manifest
     QStringList requiresPlugins;
 
     // ---- 声明 ----
+    /**
+     * 独立顶级菜单标题。
+     *
+     * 非空时，本插件的 menus[] 不再挂在「服务」菜单下，而是单独组成一个
+     * 以该字符串命名的顶级菜单（例："服务端"）。为空表示沿用 v1 行为。
+     */
+    QString menuTitle;
     QStringList capabilities;
     QStringList permissions;
     QStringList subscriptions;
