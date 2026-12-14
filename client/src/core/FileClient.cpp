@@ -9,6 +9,8 @@
 #include <QNetworkRequest>
 #include <QUrl>
 
+#include <memory>
+
 namespace tychat {
 
 FileClient::FileClient(QObject *parent)
@@ -143,41 +145,95 @@ void FileClient::download(const QString &fileId, const QString &savePath)
         m_downloadReply = nullptr;
     }
 
+    // 下载到 .part，完成后改名：中断时残片保留，下次请求从断点续传
+    const QString partPath = savePath + QStringLiteral(".part");
+
+    qint64 offset = 0;
+    {
+        const QFileInfo fi(partPath);
+        if (fi.exists() && fi.isFile()) offset = fi.size();
+    }
+
     QNetworkRequest req(QUrl(baseUrl() + QStringLiteral("/api/files/") + fileId));
     req.setRawHeader("Authorization", QByteArray("Bearer ") + m_token.toUtf8());
+    if (offset > 0) {
+        req.setRawHeader("Range", QByteArray("bytes=") + QByteArray::number(offset) + "-");
+    }
+
+    // 响应状态要到 metaDataChanged 才知道，文件打开方式因此必须延后决定
+    struct DownloadState
+    {
+        QFile *file = nullptr;
+        bool opened = false;
+        int status = 0;
+        qint64 offset = 0;
+    };
+    auto state = std::make_shared<DownloadState>();
+    state->offset = offset;
 
     QNetworkReply *reply = m_nam->get(req);
     m_downloadReply = reply;
 
-    QFile *out = new QFile(savePath);
-    if (!out->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        emit downloadFailed(QStringLiteral("无法写入：%1").arg(savePath));
-        reply->abort();
-        reply->deleteLater();
-        delete out;
-        m_downloadReply = nullptr;
-        return;
-    }
+    auto ensureOpen = [state, reply, partPath]() {
+        if (state->opened) return;
 
-    connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 rec, qint64 total) {
-        emit downloadProgress(rec, total);
+        state->status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (state->status == 416) return; // 由 finished 处理
+
+        QIODevice::OpenMode mode = QIODevice::WriteOnly;
+        if (state->status == 206) {
+            mode |= QIODevice::Append; // 续传：接着写
+        } else {
+            state->offset = 0;         // 200：服务端不支持 Range，从头来
+            mode |= QIODevice::Truncate;
+        }
+
+        state->file = new QFile(partPath);
+        state->opened = state->file->open(mode);
+    };
+
+    connect(reply, &QNetworkReply::metaDataChanged, this, ensureOpen);
+
+    connect(reply, &QNetworkReply::readyRead, this, [reply, state, ensureOpen]() {
+        ensureOpen();
+        if (state->file && state->opened) state->file->write(reply->readAll());
     });
 
-    connect(reply, &QNetworkReply::readyRead, this, [reply, out]() {
-        out->write(reply->readAll());
+    connect(reply, &QNetworkReply::downloadProgress, this, [this, state](qint64 rec, qint64 total) {
+        emit downloadProgress(state->offset + rec, state->offset + total);
     });
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, out, savePath]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, state, savePath, partPath]() {
         reply->deleteLater();
         if (m_downloadReply == reply) m_downloadReply = nullptr;
 
-        out->write(reply->readAll());
-        out->close();
-        out->deleteLater();
+        if (state->file) {
+            state->file->write(reply->readAll());
+            state->file->close();
+            delete state->file;
+            state->file = nullptr;
+        }
 
         if (reply->error() != QNetworkReply::NoError) {
-            QFile::remove(savePath);
+            // 416：本地残片比文件还大（文件被换过），清掉残片让用户重下
+            if (state->status == 416) {
+                QFile::remove(partPath);
+                emit downloadFailed(QStringLiteral("文件已变化，本地残片已清理，请重新下载"));
+                return;
+            }
+            // 其余错误保留 .part，下次自动续传
             emit downloadFailed(reply->errorString());
+            return;
+        }
+
+        if (!state->opened) {
+            emit downloadFailed(QStringLiteral("无法写入：%1").arg(savePath));
+            return;
+        }
+
+        QFile::remove(savePath);
+        if (!QFile::rename(partPath, savePath)) {
+            emit downloadFailed(QStringLiteral("无法保存到：%1").arg(savePath));
             return;
         }
         emit downloadFinished(savePath);

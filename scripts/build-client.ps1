@@ -59,57 +59,48 @@ $ClientDir = Join-Path $Root 'client'
 # 两个构建进程写同一个 obj 目录会互相覆盖 .o，表现为「随机某个 .o 缺失或截断」，
 # 进而报 undefined reference——过去已经踩过三次。
 #
-# 做法：用原子创建（FileMode::CreateNew）的锁文件互斥，锁里写持有者 PID。
-#   - 锁被占用且持有者还活着 → 拒绝启动，stdout 输出 BUILD_BUSY PID=<pid>
-#   - 锁存在但持有者已退出   → 视为陈旧锁，接管
-# 退出码 3 表示「因并发而放弃」，与编译失败（非 0）区分。
+# 用「文件句柄独占」而不是「文件存在即锁」：
+#   - 持有者以 FileShare.Read 打开 build/.build.lock 并保持句柄；
+#     进程正常结束或崩溃时 Windows 自动释放，不会留下僵尸锁
+#   - 别人能读文件内容（拿到持有者 PID），但不能同时独占
+#   - 用 `| head` 之类的管道会导致本脚本被 SIGPIPE 杀掉，旧实现会留下
+#     永久持锁的僵尸文件；句柄方案天然免疫
 #
-# 局限：未校验进程启动时间，理论上 PID 复用会误报；代价只是重试一次。
+# 退出码 3 表示「因并发而放弃」，与编译失败区分。
 # ---------------------------------------------------------------------------
 $LockDir  = Join-Path $Root 'build'
 New-Item -ItemType Directory -Force -Path $LockDir | Out-Null
 $LockFile = Join-Path $LockDir '.build.lock'
 
-function Get-BuildLockOwner([string]$Path) {
-    try {
-        return [int]((Get-Content -LiteralPath $Path -Raw -ErrorAction Stop).Trim())
-    } catch {
-        return 0
-    }
-}
+$lockHandle = $null
+try {
+    $lockHandle = [System.IO.File]::Open($LockFile,
+                                         [System.IO.FileMode]::OpenOrCreate,
+                                         [System.IO.FileAccess]::ReadWrite,
+                                         [System.IO.FileShare]::Read)
+    $lockHandle.SetLength(0)
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes([string]$PID)
+    $lockHandle.Write($bytes, 0, $bytes.Length)
+    $lockHandle.Flush()
+} catch {
+    $owner = 0
+    try { $owner = [int]((Get-Content -LiteralPath $LockFile -Raw -ErrorAction Stop).Trim()) } catch { }
 
-$lockAcquired = $false
-for ($attempt = 0; $attempt -lt 3 -and -not $lockAcquired; $attempt++) {
-    try {
-        $stream = [System.IO.File]::Open($LockFile, [System.IO.FileMode]::CreateNew,
-                                         [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-        $bytes = [System.Text.Encoding]::ASCII.GetBytes([string]$PID)
-        $stream.Write($bytes, 0, $bytes.Length)
-        $stream.Flush()
-        $stream.Close()
-        $lockAcquired = $true
-    } catch {
-        $owner = Get-BuildLockOwner $LockFile
-        $ownerAlive = ($owner -gt 0) -and [bool](Get-Process -Id $owner -ErrorAction SilentlyContinue)
-
-        if ($ownerAlive) {
-            # stdout 上单独一行，方便调用方按前缀抓 PID
-            Write-Output "BUILD_BUSY PID=$owner"
-            Write-Host "另一个构建任务正在进行（PID $owner），本次已取消。" -ForegroundColor Yellow
-            Write-Host "等它结束后重试；若确实卡死，结束该进程或删除 $LockFile" -ForegroundColor DarkGray
-            exit 3
-        }
-
-        Write-Host "接管陈旧构建锁（原 PID $owner 已退出）" -ForegroundColor DarkGray
-        Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
-    }
-}
-
-if (-not $lockAcquired) {
-    Write-Output 'BUILD_BUSY PID=unknown'
-    Write-Host "无法获取构建锁：$LockFile" -ForegroundColor Red
+    Write-Output "BUILD_BUSY PID=$owner"
+    Write-Host "另一个构建任务正在进行（PID $owner），本次已取消。" -ForegroundColor Yellow
+    Write-Host "它结束后重试；若确认已卡死，结束该进程即可（锁随进程释放）" -ForegroundColor DarkGray
     exit 3
 }
+
+# ---------------------------------------------------------------------------
+# 工具链 DLL 优先
+#
+# moc / windres 是 MinGW 编译的，运行时要去 PATH 里找 libstdc++-6.dll 等。
+# 若机器上还装了别的 MinGW（如 RedPanda-Cpp 的 gcc 15），PATH 顺序一乱就会
+# 加载到错误版本的运行时，表现为 exit 0xC0000135（DLL 找不到）或进程直接崩。
+# 这里把本项目的 Qt 与 MinGW 放到最前，脚本不再依赖外部 PATH 的整洁度。
+# ---------------------------------------------------------------------------
+$env:PATH = (Join-Path $QtDir 'bin') + ';' + (Join-Path $MingwDir 'bin') + ';' + $env:PATH
 
 $Gpp     = Join-Path $MingwDir 'bin\g++.exe'
 $Windres = Join-Path $MingwDir 'bin\windres.exe'
@@ -287,9 +278,6 @@ $fullExe = Join-Path $ClientDir $exe
 $size = (Get-Item $fullExe).Length / 1KB
 Write-Host ''
 Write-Host "构建成功: $fullExe ($([math]::Round($size, 1)) KB)" -ForegroundColor Green
-
-# 释放并发构建锁（异常退出时留下的陈旧锁由下一次构建接管）
-Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------------------
 # 主客户端：确保 build/client/bin 自带 Qt 运行库
