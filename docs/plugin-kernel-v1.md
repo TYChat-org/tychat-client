@@ -453,6 +453,34 @@ maxLinesPerPlugin=2000
 
 **验收**：不改主程序一行代码，往 `ExPlugin/` 丢入 `pingpong` 即可用；旧 hub 插件仍正常启动（走 legacy 路径）。
 
+### M6 · JavaScript SDK（Node 模块）
+
+> 状态：**已完成（2026-12-14）**。
+>
+> 目的：让插件可以用 JS 写，同时**彻底绕开 ABI 脆弱问题**——JS 插件跑在独立进程里，
+> 只依赖文本协议与本 SDK，不依赖编译器与 Qt 版本。
+>
+> - `sdk/node/xpr.cjs`：零依赖单文件，封装 `plugin.hello` 握手、事件分发、12 个 RPC 方法、
+>   请求 id 管理、超时、`host.ping` 自动回包、`host.shutdown` 默认退出。
+> - 输入/输出流可注入（`options.input/output`），因此自测可以完全不依赖主程序：
+>   `sdk/node/selftest.cjs` 用内存流跑完整闭环（21 项断言）。
+> - `examples/ExPlugin/pingpong/` 保留裸协议写法作为对照；SDK 用法见 `sdk/node/README.md`。
+> - C++ 侧新增端到端测试 `testSdkPluginEndToEnd`：内核驱动一个用 SDK 写的临时插件，
+>   验证 握手 → 事件 → `chat.send` 全链路。
+>
+> 插件作者视角：
+>
+> ```js
+> const { connect } = require('./xpr.cjs');
+> const host = connect();
+> host.on('chat.message.inbound', (p) => {
+>   if (p.message.text === '!ping') host.chat.send(p.message.conversationId, 'pong');
+> });
+> ```
+>
+> **注意**：插件脚本必须是 `.cjs`。项目根 `package.json` 有 `"type": "module"`，
+> `.js` 会被当 ESM，`require` 不可用。
+
 ### M3 · 槽位与渲染器
 
 - `PanelRendererRegistry`：删除 `MainWindow.cpp:430` 的 `if (panel.type == "plugin-manager")`，改为查表。

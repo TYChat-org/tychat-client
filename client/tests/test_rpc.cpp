@@ -419,6 +419,134 @@ static void testPingpongEndToEnd()
     proc.waitForFinished(2000);
 }
 
+/**
+ * 端到端：内核 ↔ SDK 插件。
+ *
+ * 生成一个使用 sdk/node/xpr.cjs 的临时插件脚本，验证 SDK 与真实内核通道互通
+ * （对照 testPingpongEndToEnd：那条走的是裸协议）。
+ */
+static void testSdkPluginEndToEnd()
+{
+    const QString sdkPath = QDir(QCoreApplication::applicationDirPath())
+                                .absoluteFilePath(QStringLiteral("../../../sdk/node/xpr.cjs"));
+    if (!QFileInfo::exists(sdkPath)) {
+        std::printf("[rpc] 跳过 SDK 端到端（找不到 sdk/node/xpr.cjs）\n");
+        return;
+    }
+
+    const QString tmpDir = QDir(QCoreApplication::applicationDirPath())
+                               .absoluteFilePath(QStringLiteral("../../tmp"));
+    QDir().mkpath(tmpDir);
+    const QString scriptPath = QDir(tmpDir).absoluteFilePath(QStringLiteral("sdk-plugin-test.cjs"));
+
+    const QString script =
+        QStringLiteral(
+            "const { connect } = require('%1');\n"
+            "const host = connect();\n"
+            "host.on('chat.message.inbound', (payload) => {\n"
+            "  const m = payload.message;\n"
+            "  if (!m || m.text !== '!ping') return;\n"
+            "  host.chat.send(m.conversationId, 'sdk-pong').catch(() => {});\n"
+            "});\n")
+            .arg(QDir::fromNativeSeparators(sdkPath));
+
+    QFile f(scriptPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        std::printf("[rpc] 跳过 SDK 端到端（脚本写入失败）\n");
+        return;
+    }
+    f.write(script.toUtf8());
+    f.close();
+
+    QProcess proc;
+    proc.setProgram(QStringLiteral("node"));
+    proc.setArguments({scriptPath});
+    proc.start();
+    if (!proc.waitForStarted(3000)) {
+        std::printf("[rpc] 跳过 SDK 端到端（node 不可用）\n");
+        return;
+    }
+
+    QByteArray buffer;
+    QStringList lines;
+
+    auto pump = [&] {
+        buffer += proc.readAllStandardOutput();
+        int nl = -1;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+            const QString line = QString::fromUtf8(buffer.left(nl)).trimmed();
+            buffer.remove(0, nl + 1);
+            if (!line.isEmpty()) lines.append(line);
+        }
+    };
+
+    auto waitFor = [&](const std::function<bool()> &pred, int timeoutMs) -> bool {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < timeoutMs) {
+            pump();
+            if (pred()) return true;
+            proc.waitForReadyRead(20);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        return false;
+    };
+
+    // SDK 启动即发 plugin.hello
+    CHECK(waitFor([&] {
+        for (const QString &l : lines) {
+            if (l.contains(QStringLiteral("plugin.hello"))) return true;
+        }
+        return false;
+    }, 4000));
+
+    // 内核回 welcome
+    proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"host.welcome\","
+               "\"params\":{\"apiVersion\":1,\"pluginId\":\"sdktest\"}}\n");
+
+    // 推一条事件
+    QJsonObject message;
+    message.insert(QStringLiteral("id"), QStringLiteral("m1"));
+    message.insert(QStringLiteral("conversationId"), QStringLiteral("#general"));
+    message.insert(QStringLiteral("text"), QStringLiteral("!ping"));
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("message"), message);
+
+    QJsonObject params;
+    params.insert(QStringLiteral("topic"), QStringLiteral("chat.message.inbound"));
+    params.insert(QStringLiteral("payload"), payload);
+
+    QJsonObject event;
+    event.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
+    event.insert(QStringLiteral("method"), QStringLiteral("host.event"));
+    event.insert(QStringLiteral("params"), params);
+
+    proc.write(QJsonDocument(event).toJson(QJsonDocument::Compact));
+    proc.write("\n");
+
+    // SDK 应通过 chat.send 回 sdk-pong
+    CHECK(waitFor([&] {
+        for (const QString &l : lines) {
+            if (l.contains(QStringLiteral("chat.sendAsUser"))) return true;
+        }
+        return false;
+    }, 4000));
+
+    bool found = false;
+    for (const QString &l : lines) {
+        if (!l.contains(QStringLiteral("chat.sendAsUser"))) continue;
+        const QJsonObject req = QJsonDocument::fromJson(l.toUtf8()).object();
+        const QJsonObject p = req.value(QStringLiteral("params")).toObject();
+        if (p.value(QStringLiteral("text")).toString() == QStringLiteral("sdk-pong")) found = true;
+    }
+    CHECK(found);
+
+    proc.kill();
+    proc.waitForFinished(2000);
+    QFile::remove(scriptPath);
+}
+
 int runRpcTests()
 {
     printSpawnDiagnostics();
@@ -443,6 +571,7 @@ int runRpcTests()
     testProcessNonZeroExitIsCrash();
     testProcessKillNow();
     testPingpongEndToEnd();
+    testSdkPluginEndToEnd();
 
     std::printf("[rpc] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;
