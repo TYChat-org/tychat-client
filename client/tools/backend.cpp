@@ -436,6 +436,13 @@ int main()
         dbPath = ask("  数据库路径", saved.db.empty() ? defaultDb : saved.db, true);
     }
 
+    // 用户习惯把路径连引号一起贴进来，清掉首尾引号再往下走
+    auto stripQuotes = [](std::string &s) {
+        if (!s.empty() && (s.front() == '"' || s.front() == '\'')) s.erase(0, 1);
+        if (!s.empty() && (s.back() == '"' || s.back() == '\'')) s.pop_back();
+    };
+    stripQuotes(dbPath);
+
     // ---- 校验端口 ----
     int port = std::atoi(portText.c_str());
     if (port <= 0 || port > 65535) {
