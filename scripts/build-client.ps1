@@ -53,6 +53,64 @@ $isBackend = [bool]$Backend
 $Root      = Split-Path -Parent $PSScriptRoot
 $ClientDir = Join-Path $Root 'client'
 
+# ---------------------------------------------------------------------------
+# 并发构建保护
+#
+# 两个构建进程写同一个 obj 目录会互相覆盖 .o，表现为「随机某个 .o 缺失或截断」，
+# 进而报 undefined reference——过去已经踩过三次。
+#
+# 做法：用原子创建（FileMode::CreateNew）的锁文件互斥，锁里写持有者 PID。
+#   - 锁被占用且持有者还活着 → 拒绝启动，stdout 输出 BUILD_BUSY PID=<pid>
+#   - 锁存在但持有者已退出   → 视为陈旧锁，接管
+# 退出码 3 表示「因并发而放弃」，与编译失败（非 0）区分。
+#
+# 局限：未校验进程启动时间，理论上 PID 复用会误报；代价只是重试一次。
+# ---------------------------------------------------------------------------
+$LockDir  = Join-Path $Root 'build'
+New-Item -ItemType Directory -Force -Path $LockDir | Out-Null
+$LockFile = Join-Path $LockDir '.build.lock'
+
+function Get-BuildLockOwner([string]$Path) {
+    try {
+        return [int]((Get-Content -LiteralPath $Path -Raw -ErrorAction Stop).Trim())
+    } catch {
+        return 0
+    }
+}
+
+$lockAcquired = $false
+for ($attempt = 0; $attempt -lt 3 -and -not $lockAcquired; $attempt++) {
+    try {
+        $stream = [System.IO.File]::Open($LockFile, [System.IO.FileMode]::CreateNew,
+                                         [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        $bytes = [System.Text.Encoding]::ASCII.GetBytes([string]$PID)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $stream.Close()
+        $lockAcquired = $true
+    } catch {
+        $owner = Get-BuildLockOwner $LockFile
+        $ownerAlive = ($owner -gt 0) -and [bool](Get-Process -Id $owner -ErrorAction SilentlyContinue)
+
+        if ($ownerAlive) {
+            # stdout 上单独一行，方便调用方按前缀抓 PID
+            Write-Output "BUILD_BUSY PID=$owner"
+            Write-Host "另一个构建任务正在进行（PID $owner），本次已取消。" -ForegroundColor Yellow
+            Write-Host "等它结束后重试；若确实卡死，结束该进程或删除 $LockFile" -ForegroundColor DarkGray
+            exit 3
+        }
+
+        Write-Host "接管陈旧构建锁（原 PID $owner 已退出）" -ForegroundColor DarkGray
+        Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if (-not $lockAcquired) {
+    Write-Output 'BUILD_BUSY PID=unknown'
+    Write-Host "无法获取构建锁：$LockFile" -ForegroundColor Red
+    exit 3
+}
+
 $Gpp     = Join-Path $MingwDir 'bin\g++.exe'
 $Windres = Join-Path $MingwDir 'bin\windres.exe'
 $Moc     = Join-Path $QtDir    'bin\moc.exe'
@@ -229,6 +287,9 @@ $fullExe = Join-Path $ClientDir $exe
 $size = (Get-Item $fullExe).Length / 1KB
 Write-Host ''
 Write-Host "构建成功: $fullExe ($([math]::Round($size, 1)) KB)" -ForegroundColor Green
+
+# 释放并发构建锁（异常退出时留下的陈旧锁由下一次构建接管）
+Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------------------
 # 主客户端：确保 build/client/bin 自带 Qt 运行库
