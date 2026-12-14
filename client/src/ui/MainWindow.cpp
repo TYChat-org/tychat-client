@@ -40,6 +40,7 @@
 #include "ui/MessageBubbleDelegate.h"
 #include "ui/MessageModel.h"
 #include "ui/PluginManagerPanel.h"
+#include "ui/PluginTrust.h"
 #include "ui/Theme.h"
 #include "ui/KvPanelWidget.h"
 #include "ui/PanelRendererRegistry.h"
@@ -630,6 +631,16 @@ void MainWindow::runPluginMenuAction(const PluginInfo &plugin, const PluginMenuI
     const QString action = item.action.toLower();
 
     if (action == QLatin1String("launch")) {
+        // M4.5：首次启用（或清单变更）必须由用户确认权限
+        const xpr::TrustInfo trust = m_plugins->trustInfo(plugin.id);
+        if (trust.needsConfirm()) {
+            if (!confirmPluginTrust(this, plugin, trust.currentHash, trust.changed())) {
+                setStatusText(QStringLiteral("已取消启动：插件未被信任"));
+                return;
+            }
+            m_plugins->trust(plugin.id);
+        }
+
         QString err;
         if (!m_plugins->launch(plugin, &err)) {
             QMessageBox::warning(this, QStringLiteral("无法启动插件"), err);

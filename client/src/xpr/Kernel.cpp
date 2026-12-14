@@ -107,6 +107,10 @@ Kernel::Kernel(QObject *parent)
                                   std::function<void(const QJsonObject &)> callback) {
         invokePipelinePlugin(pluginId, stage, message, std::move(callback));
     });
+
+    // ---- 信任存储（M4.5）----
+    m_ownedTrust = new SettingsTrustStore();
+    m_trust = m_ownedTrust;
     connect(m_dispatcher, &RpcDispatcher::stopRequested, this, [this](const QString &id) {
         m_log->append(id, QStringLiteral("[内核] 插件请求停止自己"));
         stop(id);
@@ -120,6 +124,7 @@ Kernel::~Kernel()
         m_pool->waitForDone(5000);  // 等在跑的任务收尾，避免回调打到已析构对象
     }
     stopAll();
+    delete m_ownedTrust;
 }
 
 QString Kernel::pluginDirOf(const QString &appDir)
@@ -567,6 +572,44 @@ QJsonObject Kernel::panelData(const QString &pluginId, const QString &panelId) c
 // ---------------------------------------------------------------------------
 // 消息管道（M4）
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 信任（M4.5）
+// ---------------------------------------------------------------------------
+
+void Kernel::setTrustStore(TrustStore *store)
+{
+    if (store) m_trust = store;
+}
+
+TrustInfo Kernel::trustInfo(const QString &id) const
+{
+    TrustInfo info;
+    const Manifest *m = findByIdPtr(id);
+    if (!m || !m_trust) return info;
+
+    info.currentHash = m->manifestHash;
+    info.storedHash = m_trust->storedHash(id);
+    return info;
+}
+
+void Kernel::trust(const QString &id)
+{
+    const Manifest *m = findByIdPtr(id);
+    if (!m || !m_trust) return;
+
+    m_trust->setHash(id, m->manifestHash);
+    m_log->append(id,
+                  QStringLiteral("[信任] 已记录清单哈希 %1").arg(m->manifestHash.left(12)),
+                  false);
+}
+
+void Kernel::revokeTrust(const QString &id)
+{
+    if (!m_trust) return;
+    m_trust->clear(id);
+    m_log->append(id, QStringLiteral("[信任] 已撤销"), false);
+}
 
 void Kernel::runPipeline(Pipeline::Stage stage, const QJsonObject &message, int budgetMs,
                          std::function<void(const Pipeline::Result &)> done)

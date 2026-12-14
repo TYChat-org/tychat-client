@@ -1,5 +1,7 @@
 #include "ui/PluginManagerPanel.h"
 
+#include "ui/PluginTrust.h"
+
 #include <QApplication>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -328,6 +330,16 @@ void PluginManagerPanel::onStart()
 {
     const PluginInfo info = m_mgr->findById(currentPluginId());
     if (!info.valid) return;
+
+    // M4.5：首次启用（或清单变更）必须由用户确认权限
+    const xpr::TrustInfo trust = m_mgr->trustInfo(info.id);
+    if (trust.needsConfirm()) {
+        if (!confirmPluginTrust(this, info, trust.currentHash, trust.changed())) {
+            m_hint->setText(QStringLiteral("已取消启动：插件未被信任"));
+            return;
+        }
+        m_mgr->trust(info.id);
+    }
 
     QString err;
     if (!m_mgr->launch(info, &err)) {

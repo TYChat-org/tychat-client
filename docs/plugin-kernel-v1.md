@@ -537,6 +537,22 @@ maxLinesPerPlugin=2000
 
 **验收**：`tone` 示例插件把出站消息结尾自动加 `~`，且关闭插件后立刻失效；未授权插件调 `chat.send` 被拒。
 
+### M4.5 · 信任确认
+
+> 状态：**已完成（2026-12-14）**。补齐 M4 里没做的「首次启用确认框 + 清单哈希信任记录」。
+>
+> - `xpr/TrustStore`：信任存储接口 + `SettingsTrustStore`（QSettings 的 `plugins/trusted/<id>`）
+>   + `MemoryTrustStore`（测试用）。抽接口是为了让信任判断能脱离注册表单测。
+> - **信任的对象是清单内容而不是插件名**：记下用户确认时的 `manifestHash`，
+>   `plugin.json` 改一个字节（升级、改权限、被篡改）就对不上，需要重新确认。
+> - `Kernel::trustInfo()` 返回 `{storedHash, currentHash}`，派生 `trusted()` / `needsConfirm()` / `changed()`。
+> - UI：首次启用或清单变更时弹确认框，逐条列出权限的**人话说明**（`chat.sendAsUser` →
+>   「以你的身份发送消息」），并显示清单指纹前 16 位供人工核对。
+> - 接入两个启动入口：插件面板的「启动」、菜单里的 `launch` 动作。
+> - 用户取消 → 不启动，面板提示「已取消启动：插件未被信任」。
+>
+> 测试：`[m4.5] 35 项`（信任三态、内存/QSettings 双存储、清单变更检测、确认框文案、权限翻译）。
+
 ### M5 · 文档与发布
 
 - `docs/plugin.md` 升级为 v2（保留 v1 章节 + 「从 v1 迁移」表），新增 `docs/plugin-api.md`（RPC 方法表 + 事件表 + 权限表 + 示例插件骨架）。

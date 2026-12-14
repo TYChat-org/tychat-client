@@ -26,6 +26,8 @@ PluginInfo projectToLegacy(const xpr::Manifest &m)
     info.valid = m.valid;
     info.builtin = (m.runtimeType == xpr::RuntimeType::InProcess);
     info.entry = m.isProcess() ? m.entry : QString();
+    info.permissions = m.permissions;
+    info.permissionsMode = m.permissionsMode;
     info.menuTitle = m.menuTitle;
     info.statusFile = m.statusFile.isEmpty() ? QString() : xpr::Kernel::expandPath(m.statusFile);
 
@@ -225,6 +227,21 @@ void PluginManager::runPipeline(xpr::Pipeline::Stage stage, const QJsonObject &m
 bool PluginManager::pipelineBusy() const
 {
     return m_kernel->pipelineBusy();
+}
+
+xpr::TrustInfo PluginManager::trustInfo(const QString &id) const
+{
+    return m_kernel->trustInfo(id);
+}
+
+void PluginManager::trust(const QString &id)
+{
+    m_kernel->trust(id);
+}
+
+void PluginManager::revokeTrust(const QString &id)
+{
+    m_kernel->revokeTrust(id);
 }
 
 } // namespace tychat

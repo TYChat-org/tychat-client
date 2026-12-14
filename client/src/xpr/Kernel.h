@@ -13,6 +13,7 @@
 #include "xpr/HostCallbacks.h"
 #include "xpr/Manifest.h"
 #include "xpr/Pipeline.h"
+#include "xpr/TrustStore.h"
 
 class QThreadPool;
 
@@ -134,6 +135,20 @@ public:
 
     Pipeline *pipeline() const { return m_pipeline; }
 
+    // ---- 信任（M4.5）----
+
+    /** 注入信任存储（不接管所有权）；默认用 QSettings */
+    void setTrustStore(TrustStore *store);
+
+    /** 当前清单与用户上次确认的哈希是否一致 */
+    TrustInfo trustInfo(const QString &id) const;
+
+    /** 记录「当前清单已被信任」 */
+    void trust(const QString &id);
+
+    /** 撤销信任（下次启动会重新弹确认框） */
+    void revokeTrust(const QString &id);
+
     PluginLog *log() const { return m_log; }
 
     static QString pluginDirOf(const QString &appDir);
@@ -225,6 +240,10 @@ private:
     Pipeline *m_pipeline = nullptr;
     /** key = pluginId + "#" + callId */
     QHash<QString, std::function<void(const QJsonObject &)>> m_pipelineCalls;
+
+    // ---- 信任（M4.5）----
+    TrustStore *m_trust = nullptr;        // 当前使用的存储（可能是注入的）
+    TrustStore *m_ownedTrust = nullptr;   // 默认实现，析构时释放
 
     // ---- 异步扫描状态 ----
     QThreadPool *m_pool = nullptr;

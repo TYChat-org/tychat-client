@@ -8,6 +8,7 @@
 #include "xpr/HostCallbacks.h"
 #include "xpr/Pipeline.h"
 #include "xpr/PluginState.h"
+#include "xpr/TrustStore.h"
 
 namespace xpr {
 class Kernel;
@@ -81,6 +82,10 @@ struct PluginInfo
      * 读取它并展示。空字符串表示插件不提供。
      */
     QString statusFile;
+
+    /** 清单声明的权限（信任确认框要展示给用户） */
+    QStringList permissions;
+    QString permissionsMode = QStringLiteral("advisory");
 
     QList<PluginMenuItem> menuItems;
     PluginPanel panel;
@@ -177,6 +182,16 @@ public:
                      std::function<void(const QJsonObject &result)> done);
 
     bool pipelineBusy() const;
+
+    // ---- 信任（M4.5）----
+
+    /** 当前清单与用户上次确认的哈希是否一致 */
+    xpr::TrustInfo trustInfo(const QString &id) const;
+
+    /** 记录「当前清单已被信任」 */
+    void trust(const QString &id);
+
+    void revokeTrust(const QString &id);
 
 signals:
     void scanned(int validCount);

@@ -14,6 +14,7 @@ int runRpcTests();
 int runM2Tests();
 int runM3Tests();
 int runM4Tests();
+int runM45Tests();
 int runFileClientTests();
 int runRenderTests();
 
@@ -39,6 +40,7 @@ int main(int argc, char **argv)
     failures += runM2Tests();
     failures += runM3Tests();
     failures += runM4Tests();
+    failures += runM45Tests();
     failures += runFileClientTests();
     failures += runRenderTests();
 
