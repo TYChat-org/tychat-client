@@ -179,56 +179,21 @@ bool fileExists(const std::wstring &p)
 }
 
 /** 路径是否全部为 ASCII 字符 */
-bool isAsciiPath(const std::wstring &s)
-{
-    for (wchar_t c : s) {
-        if (c > 0x7f) return false;
-    }
-    return true;
-}
+// （已不再使用：数据库改为放在程序目录的 settings 下）
 
 // 定义在后面的「文件读写」段
 bool ensureDir(const std::wstring &dir);
 
-/**
- * 选一个可用的 node 运行时路径。
- *
- * 实测：同一个 node.exe，放在含中文的目录下运行时，写 %APPDATA% 会返回
- * EPERM；放到纯 ASCII 目录（如 %TEMP%）就正常。安装目录通常是
- * C:\Program Files\TYChat（ASCII），但项目目录 / 便携目录可能含中文，
- * 这时把 node.exe 复制到 %TEMP%\TYChat-node 再执行。
- */
-std::wstring resolveNodeRuntime(const std::wstring &srcNode)
+/** 目录是否可写：写一个探针文件再删掉 */
+bool isDirWritable(const std::wstring &dir)
 {
-    if (isAsciiPath(srcNode)) return srcNode;
-
-    wchar_t tmpBuf[MAX_PATH] = {0};
-    if (GetTempPathW(MAX_PATH, tmpBuf) == 0) return srcNode;
-
-    const std::wstring dir = std::wstring(tmpBuf) + L"TYChat-node";
-    if (!isAsciiPath(dir)) return srcNode; // 临时目录也含中文，只能原样用
-
-    ensureDir(dir);
-    const std::wstring dst = dir + L"\\node.exe";
-
-    WIN32_FILE_ATTRIBUTE_DATA srcAttr{};
-    WIN32_FILE_ATTRIBUTE_DATA dstAttr{};
-    if (GetFileAttributesExW(srcNode.c_str(), GetFileExInfoStandard, &srcAttr) &&
-        GetFileAttributesExW(dst.c_str(), GetFileExInfoStandard, &dstAttr) &&
-        srcAttr.nFileSizeHigh == dstAttr.nFileSizeHigh &&
-        srcAttr.nFileSizeLow == dstAttr.nFileSizeLow) {
-        return dst; // 之前复制过且大小一致，直接复用
-    }
-
-    if (!CopyFileW(srcNode.c_str(), dst.c_str(), FALSE)) {
-        outLine("  [提示] 无法把运行时复制到临时目录（错误码 " +
-                std::to_string(int(GetLastError())) + "），继续使用原路径。");
-        outLine("         如果随后出现数据库写入失败，请把程序装到纯英文路径，");
-        outLine("         例如 C:\\Program Files\\TYChat。");
-        outLine();
-        return srcNode;
-    }
-    return dst;
+    const std::wstring probe = dir + L"\\.tychat-probe";
+    HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    DeleteFileW(probe.c_str());
+    return true;
 }
 
 /** 命令行参数加引号 */
@@ -414,6 +379,14 @@ int main()
     size_t slash = exeFull.find_last_of(L"\\/");
     g_exeDir = (slash == std::wstring::npos) ? std::wstring(L".") : exeFull.substr(0, slash);
 
+    // 规范化，去掉可能残留的 ".\" 之类
+    {
+        wchar_t full[MAX_PATH] = {0};
+        if (GetFullPathNameW(g_exeDir.c_str(), MAX_PATH, full, nullptr) > 0) {
+            g_exeDir = full;
+        }
+    }
+
     const std::wstring nodeSrc = g_exeDir + L"\\node\\node.exe";
     const std::wstring hubJs = g_exeDir + L"\\server\\hub.js";
 
@@ -434,13 +407,8 @@ int main()
         return 1;
     }
 
-    // 含中文的路径下 node 写 %APPDATA% 会失败，必要时改用临时 ASCII 运行时
-    const std::wstring nodeExe = resolveNodeRuntime(nodeSrc);
-    if (nodeExe != nodeSrc) {
-        outLine("  [提示] 安装路径含非英文字符，已启用临时运行时：");
-        outLine("         " + narrow(nodeExe));
-        outLine();
-    }
+    // 配置与数据库都放在程序目录的 settings\ 下，不再依赖 %APPDATA%
+    const std::wstring nodeExe = nodeSrc;
     if (!fileExists(hubJs)) {
         outLine("  [错误] 找不到服务端脚本：");
         outLine("         " + narrow(hubJs));
@@ -451,10 +419,24 @@ int main()
     }
 
     // ---- 配置与状态文件 ----
-    const std::wstring cfgDir = appDataDir() + L"\\TYChat";
-    const bool dirOk = ensureDir(cfgDir);
+    //
+    // 默认放在程序目录下的 settings\：不依赖 %APPDATA% 的写权限，
+    // 便携解压到任意可写目录都能用。（装在 Program Files 时普通用户
+    // 写不了程序目录，此时回退到 %APPDATA%\TYChat。）
+    std::wstring cfgDir = g_exeDir + L"\\settings";
+    bool dirOk = ensureDir(cfgDir) && isDirWritable(cfgDir);
+
+    if (!dirOk) {
+        cfgDir = appDataDir() + L"\\TYChat";
+        dirOk = ensureDir(cfgDir);
+        outLine("  [提示] 程序目录不可写，配置与数据库改放：");
+        outLine("         " + narrow(cfgDir));
+        outLine();
+    }
+
     const std::wstring cfgPath = cfgDir + L"\\hub.config";
     const std::wstring statePath = cfgDir + L"\\hub.state";
+    const std::string defaultDb = narrow(cfgDir + L"\\tychat.db");
 
     const HubConfig saved = loadConfig(cfgPath);
     bool useSaved = false;
@@ -493,7 +475,6 @@ int main()
         isPublic = askYes("  允许同网段自动发现？选 n 则只能填 IP 连",
                           saved.loaded ? saved.isPublic : true);
 
-        const std::string defaultDb = narrow(appDataDir() + L"\\TYChat\\tychat.db");
         dbPath = ask("  数据库路径", saved.db.empty() ? defaultDb : saved.db, true);
     }
 
