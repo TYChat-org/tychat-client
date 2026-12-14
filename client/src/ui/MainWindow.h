@@ -26,6 +26,7 @@ class MessageModel;
 class SessionStore;
 class PanelRendererRegistry;
 struct Message;
+struct Conversation;
 
 /**
  * 主窗口：左会话列表 / 中消息气泡 / 右成员列表。
@@ -71,8 +72,10 @@ private:
     void showPluginStatus(const tychat::PluginInfo &plugin);
     void setupPluginPanels();
     void updateTrayUnread();
-    void notifyNewMessage(const tychat::Message &msg);
+    void notifyNewMessage(const QString &channel, const tychat::Message &msg);
     void refreshConversationList();
+    /** 把会话的标题/预览/时间/未读写进列表项（供 ConversationDelegate 绘制） */
+    void applyConversationItem(QListWidgetItem *item, const tychat::Conversation &conv);
     void selectConversation(const QString &id);
     void renderConversation(const QString &id);
     void refreshMemberList(const QJsonArray &users);
@@ -105,6 +108,8 @@ private:
 
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;
+    /** 最近一条托盘通知对应的会话：点通知时直接跳到它 */
+    QString m_pendingJumpConv;
     bool m_quitRequested = false;
     qint64 m_lastNotifyAt = 0;
 };

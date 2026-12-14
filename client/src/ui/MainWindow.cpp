@@ -36,6 +36,7 @@
 
 #include "core/Protocol.h"
 #include "core/SessionStore.h"
+#include "ui/ConversationDelegate.h"
 #include "ui/LoginDialog.h"
 #include "ui/MessageBubbleDelegate.h"
 #include "ui/MessageModel.h"
@@ -365,6 +366,10 @@ void MainWindow::buildUi()
     leftLayout->addWidget(brand);
 
     m_convList = new QListWidget(leftPanel);
+    m_convList->setItemDelegate(new ConversationDelegate(m_convList));
+    m_convList->setMouseTracking(true); // 悬停高亮需要
+    m_convList->setUniformItemSizes(true);
+    m_convList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     leftLayout->addWidget(m_convList, 1);
 
     m_statusLabel = new QLabel(QStringLiteral("未连接"), leftPanel);
@@ -498,6 +503,12 @@ void MainWindow::setupTray()
             showNormal();
             raise();
             activateWindow();
+
+            // 刚收到通知时点托盘，直接跳到那个会话
+            if (!m_pendingJumpConv.isEmpty() && m_store->hasConversation(m_pendingJumpConv)) {
+                selectConversation(m_pendingJumpConv);
+            }
+            m_pendingJumpConv.clear();
         }
     });
 
@@ -798,7 +809,7 @@ void MainWindow::updateTrayUnread()
                              : QStringLiteral("TYChat"));
 }
 
-void MainWindow::notifyNewMessage(const Message &msg)
+void MainWindow::notifyNewMessage(const QString &channel, const Message &msg)
 {
     if (!m_tray || !m_tray->isVisible()) return;
 
@@ -806,6 +817,9 @@ void MainWindow::notifyNewMessage(const Message &msg)
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - m_lastNotifyAt < 3000) return;
     m_lastNotifyAt = now;
+
+    // 记住这条通知来自哪个会话：点通知时直接跳过去
+    m_pendingJumpConv = channel;
 
     const QString from = msg.mine ? QStringLiteral("我") : m_store->userName(msg.sender);
     QString body;
@@ -933,6 +947,49 @@ void MainWindow::onStateChanged(NetClient::State state)
 // 会话与消息
 // ---------------------------------------------------------------------------
 
+void MainWindow::applyConversationItem(QListWidgetItem *item, const Conversation &conv)
+{
+    if (!item) return;
+
+    item->setData(Qt::UserRole, conv.id);
+    item->setData(ConversationDelegate::TitleRole, conv.title);
+    item->setData(ConversationDelegate::UnreadRole, conv.unread);
+
+    // 预览用最后一条消息拼出来；私聊不再重复显示对方名字
+    QString preview = QStringLiteral("（还没有消息）");
+    QString when;
+
+    if (const Message *last = conv.lastMessage()) {
+        QString body = last->isFile() ? QStringLiteral("[文件] %1").arg(last->file.name) : last->text;
+        if (!last->via.isEmpty()) body = QStringLiteral("[插件] ") + body;
+        body = body.simplified();
+        if (body.size() > 40) body = body.left(40) + QStringLiteral("…");
+
+        if (conv.dm) {
+            preview = body;
+        } else {
+            const QString who = last->mine ? QStringLiteral("我") : m_store->userName(last->sender);
+            preview = QStringLiteral("%1：%2").arg(who, body);
+        }
+
+        if (last->ts > 0) {
+            const QDateTime dt = QDateTime::fromMSecsSinceEpoch(last->ts);
+            const QDate today = QDate::currentDate();
+            if (dt.date() == today) {
+                when = dt.toString(QStringLiteral("HH:mm"));
+            } else if (dt.date() == today.addDays(-1)) {
+                when = QStringLiteral("昨天");
+            } else {
+                when = dt.toString(QStringLiteral("MM-dd"));
+            }
+        }
+    }
+
+    item->setData(ConversationDelegate::PreviewRole, preview);
+    item->setData(ConversationDelegate::TimeRole, when);
+    item->setToolTip(conv.title + QLatin1Char('\n') + preview);
+}
+
 void MainWindow::refreshConversationList()
 {
     const QString keep = m_currentConv;
@@ -943,11 +1000,8 @@ void MainWindow::refreshConversationList()
         const Conversation *conv = m_store->conversation(id);
         if (!conv) continue;
 
-        QString label = conv->title;
-        if (conv->unread > 0) label += QStringLiteral("   (%1)").arg(conv->unread);
-
-        auto *item = new QListWidgetItem(label, m_convList);
-        item->setData(Qt::UserRole, id);
+        auto *item = new QListWidgetItem(m_convList);
+        applyConversationItem(item, *conv);
         if (id == keep) m_convList->setCurrentItem(item);
     }
 }
@@ -977,9 +1031,7 @@ void MainWindow::onConversationUpdated(const QString &id)
 
         const Conversation *conv = m_store->conversation(id);
         if (!conv) return;
-        QString label = conv->title;
-        if (conv->unread > 0) label += QStringLiteral("   (%1)").arg(conv->unread);
-        item->setText(label);
+        applyConversationItem(item, *conv);
         return;
     }
 }
@@ -1046,7 +1098,7 @@ void MainWindow::onMessageAppended(const QString &channel, const Message &msg)
     const bool otherConversation = (channel != m_currentConv);
 
     if (otherConversation || inBackground) {
-        if (!msg.mine) notifyNewMessage(msg);
+        if (!msg.mine) notifyNewMessage(channel, msg);
         updateTrayUnread();
     }
 
