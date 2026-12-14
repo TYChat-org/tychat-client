@@ -1,0 +1,144 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QList>
+#include <QString>
+#include <QStringList>
+
+#include "plugin-api.h" // shared/plugin-api.h：契约常量唯一出处
+#include "xpr/PluginState.h"
+
+namespace xpr {
+
+/**
+ * 插件契约版本（XPR_API）在 shared/plugin-api.h 里定义，
+ * 这里只做转发，避免常量出现两份。
+ */
+
+/** 插件运行形态。 */
+enum class RuntimeType
+{
+    Process,    // 独立子进程，通过 NDJSON/JSON-RPC 与内核通信
+    InProcess,  // 内置：没有独立进程，界面由内核渲染
+};
+
+/**
+ * 进程型插件的 stdio 策略。
+ *
+ * 默认 Inherit：stdin/stdout 直连控制台，等价 v1 的 startDetached 行为，
+ *               存量插件（如交互式收集配置的 Hub 启动器）零改动可用。
+ * Rpc：        内核接管 stdin/stdout 作为 NDJSON 通道，插件必须实现 --host-bridge。
+ *               M0 尚未实现受管进程，声明 Rpc 的插件会被拒绝启动。
+ */
+enum class StdioMode
+{
+    Inherit,
+    Rpc,
+};
+
+/** 插件往菜单槽位里加的一项。 */
+struct MenuContribution
+{
+    QString id;
+    QString slot = QStringLiteral("menu.services");
+    QString label;
+    QString action = QStringLiteral("launch");
+    QString target;
+};
+
+/** 插件往标签页槽位里加的一个面板。 */
+struct PanelContribution
+{
+    QString id;
+    QString slot = QStringLiteral("tabs.right");
+    QString title;
+    QString renderer = QStringLiteral("html"); // html / kv / builtin.manager / log
+    QString file;                               // renderer=html 时相对插件目录
+    QString absPath;                            // 解析后的绝对路径
+    bool valid = false;
+};
+
+/** 插件声明要插入消息流的一段中间件。 */
+struct PipelineContribution
+{
+    QString stage; // inbound / outbound
+    int priority = 100;
+};
+
+/**
+ * 清单的原始（未校验）形态。
+ *
+ * 只保存从 JSON 直接读出的字段，不含任何派生或校验结果；
+ * 校验与 v1→v2 兼容映射在 ManifestValidator 里完成。
+ */
+struct Manifest
+{
+    // ---- 身份 ----
+    int apiVersion = kApiVersion;
+    bool legacy = false; // 清单里没有 apiVersion 字段，按 v1 处理
+    QString id;
+    QString name;
+    QString version;
+    QString description;
+    QString author;
+    QString dir; // 插件目录绝对路径
+
+    /**
+     * 清单内容指纹（sha256，对 plugin.json 原始字节计算）。
+     * M1 的增量对账靠它判断「同一 id 的清单是否被改过」，
+     * 从而决定是保留运行中的实例还是标记 NeedsRestart。
+     */
+    QString manifestHash;
+
+    // ---- 运行时 ----
+    bool hasRuntime = false; // 清单里是否显式写了 runtime 对象（v2 才要求）
+    RuntimeType runtimeType = RuntimeType::Process;
+    StdioMode stdio = StdioMode::Inherit; // 默认不桥接，保证存量插件可启动
+    QString entry;      // 相对插件目录的可执行文件
+    QStringList args;   // 启动参数
+    int readyTimeoutMs = 5000;
+
+    // 崩溃后的自动重启策略：窗口期内最多 maxAttempts 次，超限熔断为 Failed
+    int restartMaxAttempts = 3;
+    int restartWindowMs = 60000;
+
+    // ---- 依赖 ----
+    int hostApi = kApiVersion;
+    QStringList requiresPlugins;
+
+    // ---- 声明 ----
+    QStringList capabilities;
+    QStringList permissions;
+    QStringList subscriptions;
+    QList<MenuContribution> menus;
+    QList<PanelContribution> panels;
+    QList<PipelineContribution> pipelines;
+
+    // ---- 兼容层派生字段 ----
+    // 由 v1 的 type 字段（server/tool/builtin）反推而来，仅供 PluginManager 门面投影，
+    // 门面删除后即可移除。内核自身不得依赖此字段做任何判断。
+    QString legacyType;
+
+    // ---- 校验结果 ----
+    PluginState state = PluginState::Discovered;
+    QString error; // 失败原因（供面板显示）
+    bool valid = false;
+
+    bool isProcess() const { return runtimeType == RuntimeType::Process; }
+};
+
+// ---------------------------------------------------------------------------
+// 解析入口（只解析，不校验、不做兼容映射）
+// ---------------------------------------------------------------------------
+
+/** 从已解析的 JSON 对象构建清单（v2 字段优先，v1 遗留字段作为回落）。 */
+Manifest parseManifestJson(const QJsonObject &object, const QString &pluginDir);
+
+/**
+ * 读取并解析 plugin.json。
+ * 读取失败或 JSON 非法时返回 valid == false 的空清单，并把原因写入 error。
+ */
+Manifest loadManifestFile(const QString &pluginDir, const QString &jsonPath,
+                          QString *error = nullptr);
+
+} // namespace xpr

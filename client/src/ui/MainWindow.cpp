@@ -135,6 +135,39 @@ MainWindow::MainWindow(QWidget *parent)
     setupPluginMenu();
     setupPluginPanels();
 
+    // 插件状态由内核驱动：状态栏不猜测，只显示事实
+    connect(m_plugins, &PluginManager::pluginStateChanged, this,
+            [this](const QString &id, xpr::PluginState state, const QString &detail) {
+                const PluginInfo info = m_plugins->findById(id);
+                const QString name = info.name.isEmpty() ? id : info.name;
+
+                switch (state) {
+                case xpr::PluginState::Starting:
+                    setStatusText(QStringLiteral("正在启动 %1…").arg(name));
+                    break;
+                case xpr::PluginState::Handshaking:
+                    setStatusText(QStringLiteral("%1 握手中…").arg(name));
+                    break;
+                case xpr::PluginState::Ready:
+                    setStatusText(QStringLiteral("%1 已就绪").arg(name));
+                    break;
+                case xpr::PluginState::Legacy:
+                    setStatusText(QStringLiteral("%1 已启动（未握手，无 RPC 通道）").arg(name));
+                    break;
+                case xpr::PluginState::Stopped:
+                    setStatusText(QStringLiteral("%1 已停止").arg(name));
+                    break;
+                case xpr::PluginState::Crashed:
+                    setStatusText(QStringLiteral("%1 已崩溃：%2").arg(name, detail));
+                    break;
+                case xpr::PluginState::Failed:
+                    setStatusText(QStringLiteral("%1 启动失败：%2").arg(name, detail));
+                    break;
+                default:
+                    break;
+                }
+            });
+
     // 跟随系统深浅色切换
     connect(&Theme::instance(), &Theme::changed, this, [this] {
         Theme::instance().applyTo(this);
@@ -352,7 +385,7 @@ void MainWindow::refreshPluginMenu()
                     QMessageBox::warning(this, QStringLiteral("无法启动"), err);
                     return;
                 }
-                setStatusText(QStringLiteral("已启动 %1").arg(p.name));
+                setStatusText(QStringLiteral("正在启动 %1…").arg(p.name));
             });
             m_serviceMenu->addSeparator();
             anyItem = true;
@@ -384,7 +417,7 @@ void MainWindow::runPluginMenuAction(const PluginInfo &plugin, const PluginMenuI
             QMessageBox::warning(this, QStringLiteral("无法启动插件"), err);
             return;
         }
-        setStatusText(QStringLiteral("已启动 %1，请查看弹出的窗口").arg(plugin.name));
+        setStatusText(QStringLiteral("正在启动 %1…").arg(plugin.name));
         return;
     }
 

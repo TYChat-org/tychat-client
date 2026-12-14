@@ -187,6 +187,7 @@ Write-Host '[4/5] 编译 ...' -ForegroundColor Cyan
 $qtInclude = (Join-Path $QtDir 'include').Replace('\', '/')
 $includes = @(
     '-Isrc',
+    '-I../shared',
     "-I$ObjRel",
     "-I$qtInclude",
     "-I$qtInclude/QtCore",

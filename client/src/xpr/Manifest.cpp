@@ -1,0 +1,236 @@
+#include "xpr/Manifest.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+
+namespace xpr {
+
+namespace {
+
+QString trimmedString(const QJsonObject &o, const QString &key)
+{
+    return o.value(key).toString().trimmed();
+}
+
+/** 解析 v2 的 contributes.menus[]，也接受 v1 的 ui.menu[] 同构数组。 */
+void parseMenus(const QJsonArray &arr, const QString &pluginId, QList<MenuContribution> *out)
+{
+    for (const QJsonValue &v : arr) {
+        if (!v.isObject()) continue;
+        const QJsonObject mo = v.toObject();
+
+        MenuContribution item;
+        item.id = trimmedString(mo, QStringLiteral("id"));
+        item.slot = trimmedString(mo, QStringLiteral("slot"));
+        item.label = trimmedString(mo, QStringLiteral("label"));
+        item.action = trimmedString(mo, QStringLiteral("action"));
+        item.target = mo.value(QStringLiteral("target")).toString();
+
+        if (item.slot.isEmpty()) item.slot = QStringLiteral("menu.services");
+        if (item.action.isEmpty()) item.action = QStringLiteral("launch");
+        if (item.label.isEmpty()) continue;
+        if (item.label.size() > 64) item.label = item.label.left(64);
+        if (item.id.isEmpty()) {
+            item.id = QStringLiteral("%1.menu.%2").arg(pluginId).arg(out->size());
+        }
+
+        out->append(item);
+    }
+}
+
+/** 解析 v2 的 contributes.panels[]，也接受 v1 的单个 ui.panel 对象。 */
+void parsePanel(const QJsonObject &po, const QString &pluginId, QList<PanelContribution> *out)
+{
+    PanelContribution panel;
+    panel.id = trimmedString(po, QStringLiteral("id"));
+    panel.slot = trimmedString(po, QStringLiteral("slot"));
+    panel.title = trimmedString(po, QStringLiteral("title"));
+    panel.file = trimmedString(po, QStringLiteral("file"));
+
+    // v1 用 panel.type 表达渲染方式；v2 用 renderer。builtin 管理器在两版里是同一个东西。
+    QString renderer = trimmedString(po, QStringLiteral("renderer"));
+    const QString legacyType = trimmedString(po, QStringLiteral("type"));
+    if (renderer.isEmpty()) renderer = legacyType;
+    if (renderer == QLatin1String("plugin-manager")) renderer = QStringLiteral("builtin.manager");
+    if (renderer.isEmpty()) renderer = QStringLiteral("html");
+
+    panel.renderer = renderer;
+    if (panel.slot.isEmpty()) panel.slot = QStringLiteral("tabs.right");
+    if (panel.id.isEmpty()) panel.id = QStringLiteral("%1.panel").arg(pluginId);
+
+    // title 为空时由校验器回填为插件名
+    out->append(panel);
+}
+
+} // namespace
+
+Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
+{
+    Manifest m;
+    m.dir = pluginDir;
+
+    // ---- 身份 ----
+    if (o.contains(QStringLiteral("apiVersion")) && o.value(QStringLiteral("apiVersion")).isDouble()) {
+        m.apiVersion = o.value(QStringLiteral("apiVersion")).toInt();
+    } else {
+        // 缺 apiVersion = 按 v1 处理并打上 legacy 标记（只登记，不授予运行期 API）
+        m.apiVersion = kApiVersion;
+        m.legacy = true;
+    }
+
+    m.id = trimmedString(o, QStringLiteral("id"));
+    m.name = trimmedString(o, QStringLiteral("name"));
+    m.version = trimmedString(o, QStringLiteral("version"));
+    m.description = o.value(QStringLiteral("description")).toString();
+    m.author = o.value(QStringLiteral("author")).toString();
+
+    // ---- v1 遗留字段：type / entry ----
+    m.legacyType = trimmedString(o, QStringLiteral("type"));
+    m.entry = trimmedString(o, QStringLiteral("entry"));
+
+    // ---- 运行时 ----
+    const QJsonValue runtimeVal = o.value(QStringLiteral("runtime"));
+    if (runtimeVal.isObject()) {
+        const QJsonObject ro = runtimeVal.toObject();
+        m.hasRuntime = true;
+        const QString rt = trimmedString(ro, QStringLiteral("type"));
+        if (rt == QLatin1String("in-process") || rt == QLatin1String("builtin")) {
+            m.runtimeType = RuntimeType::InProcess;
+        } else if (rt == QLatin1String("process") || rt.isEmpty()) {
+            m.runtimeType = RuntimeType::Process;
+        }
+        const QString entry = trimmedString(ro, QStringLiteral("entry"));
+        if (!entry.isEmpty()) m.entry = entry;
+
+        const QJsonArray args = ro.value(QStringLiteral("args")).toArray();
+        for (const QJsonValue &a : args) {
+            if (a.isString()) m.args.append(a.toString());
+        }
+
+        if (ro.value(QStringLiteral("readyTimeoutMs")).isDouble()) {
+            m.readyTimeoutMs = ro.value(QStringLiteral("readyTimeoutMs")).toInt();
+        }
+
+        // stdio 默认 inherit：不桥接就不会把交互式插件（如 Hub 启动器）挂死
+        const QString stdioMode = trimmedString(ro, QStringLiteral("stdio"));
+        m.stdio = (stdioMode == QLatin1String("rpc")) ? StdioMode::Rpc : StdioMode::Inherit;
+
+        const QJsonObject restart = ro.value(QStringLiteral("restart")).toObject();
+        if (restart.value(QStringLiteral("maxAttempts")).isDouble()) {
+            m.restartMaxAttempts = restart.value(QStringLiteral("maxAttempts")).toInt();
+        }
+        if (restart.value(QStringLiteral("windowMs")).isDouble()) {
+            m.restartWindowMs = restart.value(QStringLiteral("windowMs")).toInt();
+        }
+    } else if (m.legacyType == QLatin1String("builtin")) {
+        // 旧 builtin 类型没有独立进程
+        m.runtimeType = RuntimeType::InProcess;
+    }
+
+    // ---- 依赖 ----
+    const QJsonValue reqVal = o.value(QStringLiteral("requires"));
+    if (reqVal.isObject()) {
+        const QJsonObject ro = reqVal.toObject();
+        if (ro.value(QStringLiteral("hostApi")).isDouble()) {
+            m.hostApi = ro.value(QStringLiteral("hostApi")).toInt();
+        }
+        for (const QJsonValue &p : ro.value(QStringLiteral("plugins")).toArray()) {
+            if (p.isString()) m.requiresPlugins.append(p.toString());
+        }
+    }
+
+    // ---- 声明 ----
+    for (const QJsonValue &c : o.value(QStringLiteral("capabilities")).toArray()) {
+        if (c.isString()) m.capabilities.append(c.toString());
+    }
+    for (const QJsonValue &p : o.value(QStringLiteral("permissions")).toArray()) {
+        if (p.isString()) m.permissions.append(p.toString());
+    }
+    for (const QJsonValue &s : o.value(QStringLiteral("subscriptions")).toArray()) {
+        if (s.isString()) m.subscriptions.append(s.toString());
+    }
+
+    const QJsonValue contributesVal = o.value(QStringLiteral("contributes"));
+    const QJsonObject contributes = contributesVal.toObject();
+    if (!contributes.isEmpty()) {
+        for (const QJsonValue &c : contributes.value(QStringLiteral("capabilities")).toArray()) {
+            if (c.isString()) m.capabilities.append(c.toString());
+        }
+        parseMenus(contributes.value(QStringLiteral("menus")).toArray(), m.id, &m.menus);
+
+        for (const QJsonValue &pv : contributes.value(QStringLiteral("panels")).toArray()) {
+            if (pv.isObject()) parsePanel(pv.toObject(), m.id, &m.panels);
+        }
+
+        for (const QJsonValue &piv : contributes.value(QStringLiteral("pipelines")).toArray()) {
+            if (!piv.isObject()) continue;
+            const QJsonObject pio = piv.toObject();
+            PipelineContribution pc;
+            pc.stage = trimmedString(pio, QStringLiteral("stage"));
+            if (pio.value(QStringLiteral("priority")).isDouble()) {
+                pc.priority = pio.value(QStringLiteral("priority")).toInt();
+            }
+            if (!pc.stage.isEmpty()) m.pipelines.append(pc);
+        }
+    }
+
+    // ---- v1 遗留 UI 声明（只在 v2 未声明对应贡献时启用）----
+    const QJsonValue uiVal = o.value(QStringLiteral("ui"));
+    if (uiVal.isObject()) {
+        const QJsonObject ui = uiVal.toObject();
+
+        if (m.menus.isEmpty()) {
+            parseMenus(ui.value(QStringLiteral("menu")).toArray(), m.id, &m.menus);
+        }
+
+        if (m.panels.isEmpty()) {
+            const QJsonValue panelVal = ui.value(QStringLiteral("panel"));
+            if (panelVal.isObject()) parsePanel(panelVal.toObject(), m.id, &m.panels);
+        }
+    }
+
+    return m;
+}
+
+Manifest loadManifestFile(const QString &pluginDir, const QString &jsonPath, QString *error)
+{
+    Manifest invalid;
+    invalid.dir = pluginDir;
+
+    QFile f(jsonPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("无法读取 plugin.json");
+        return invalid;
+    }
+
+    if (f.size() > kMaxManifestBytes) {
+        f.close();
+        if (error) *error = QStringLiteral("plugin.json 超过 %1 字节").arg(kMaxManifestBytes);
+        return invalid;
+    }
+
+    const QByteArray raw = f.readAll();
+    f.close();
+
+    QJsonParseError parseErr{};
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (error) *error = QStringLiteral("plugin.json 不是合法 JSON 对象");
+        return invalid;
+    }
+
+    Manifest m = parseManifestJson(doc.object(), pluginDir);
+    m.manifestHash = QString::fromLatin1(
+        QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex());
+    // 注意：此处只做解析，不设 valid——校验在 ManifestValidator 里
+    if (error) error->clear();
+    return m;
+}
+
+} // namespace xpr

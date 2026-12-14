@@ -1,0 +1,338 @@
+// XPR 通道与进程层测试：NDJSON 分帧、JSON-RPC 配对/超时、受管进程退出语义。
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTimer>
+
+#include <cstdio>
+
+#include "xpr/Manifest.h"
+#include "xpr/PluginLog.h"
+#include "xpr/ProcessHost.h"
+#include "xpr/RpcChannel.h"
+
+using namespace xpr;
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond)                                                            \
+    do {                                                                       \
+        if (cond) {                                                            \
+            ++g_pass;                                                          \
+        } else {                                                               \
+            ++g_fail;                                                          \
+            std::fprintf(stderr, "FAIL  line %d : %s\n", __LINE__, #cond);     \
+        }                                                                      \
+    } while (0)
+
+#define CHECK_EQ(actual, expected)                                             \
+    do {                                                                       \
+        const auto a_ = (actual);                                              \
+        const auto e_ = (expected);                                            \
+        if (a_ == e_) {                                                        \
+            ++g_pass;                                                          \
+        } else {                                                               \
+            ++g_fail;                                                          \
+            std::fprintf(stderr, "FAIL  line %d : %s != %s\n", __LINE__, #actual, #expected); \
+        }                                                                      \
+    } while (0)
+
+// ---------------------------------------------------------------------------
+// RpcChannel：分帧
+// ---------------------------------------------------------------------------
+
+static void testFrameSingleLine()
+{
+    RpcChannel ch;
+    QString got;
+    QObject::connect(&ch, &RpcChannel::notification,
+                     [&](const QString &method, const QJsonObject &) { got = method; });
+
+    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"method\":\"host.ping\"}\n"));
+    CHECK_EQ(got, QStringLiteral("host.ping"));
+}
+
+static void testFrameAcrossChunks()
+{
+    RpcChannel ch;
+    int count = 0;
+    QObject::connect(&ch, &RpcChannel::notification,
+                     [&](const QString &, const QJsonObject &) { ++count; });
+
+    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"met"));
+    CHECK_EQ(count, 0);
+    ch.feed(QByteArray("hod\":\"host.ping\"}\n"));
+    CHECK_EQ(count, 1);
+}
+
+static void testFrameCrlfAndBlank()
+{
+    RpcChannel ch;
+    int count = 0;
+    QObject::connect(&ch, &RpcChannel::notification,
+                     [&](const QString &, const QJsonObject &) { ++count; });
+
+    ch.feed(QByteArray("{\"method\":\"a\"}\r\n\r\n{\"method\":\"b\"}\n"));
+    CHECK_EQ(count, 2);
+}
+
+static void testNonJsonGoesToLog()
+{
+    RpcChannel ch;
+    QString captured;
+    QObject::connect(&ch, &RpcChannel::nonJsonLine, [&](const QString &line) { captured = line; });
+
+    ch.feed(QByteArray("plain text line\n"));
+    CHECK_EQ(captured, QStringLiteral("plain text line"));
+}
+
+static void testRequestDetection()
+{
+    RpcChannel ch;
+    QString method;
+    QJsonValue id;
+    QObject::connect(&ch, &RpcChannel::request,
+                     [&](const QString &m, const QJsonValue &i, const QJsonObject &) {
+                         method = m;
+                         id = i;
+                     });
+
+    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"host.ping\",\"params\":{}}\n"));
+    CHECK_EQ(method, QStringLiteral("host.ping"));
+    CHECK_EQ(id.toInt(), 7);
+}
+
+static void testResponsePairing()
+{
+    RpcChannel ch;
+    int okId = -1;
+    QObject::connect(&ch, &RpcChannel::callSucceeded,
+                     [&](int callId, const QJsonValue &) { okId = callId; });
+
+    const int callId = ch.call(QStringLiteral("host.ping"), {}, 5000);
+    CHECK_EQ(ch.pendingCount(), 1);
+
+    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n"));
+    CHECK_EQ(okId, callId);
+    CHECK_EQ(ch.pendingCount(), 0);
+}
+
+static void testResponseError()
+{
+    RpcChannel ch;
+    int code = 0;
+    QObject::connect(&ch, &RpcChannel::callFailed,
+                     [&](int, int c, const QString &) { code = c; });
+
+    ch.call(QStringLiteral("chat.history"), {}, 5000);
+    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32003,\"message\":\"no\"}}\n"));
+    CHECK_EQ(code, -32003);
+}
+
+static void testCallTimeout()
+{
+    RpcChannel ch;
+    int code = 0;
+    QObject::connect(&ch, &RpcChannel::callFailed,
+                     [&](int, int c, const QString &) { code = c; });
+
+    ch.call(QStringLiteral("host.ping"), {}, 30);
+
+    QEventLoop loop;
+    QObject::connect(&ch, &RpcChannel::callFailed, &loop, [&] { loop.quit(); });
+    QTimer::singleShot(500, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    CHECK_EQ(code, -32001); // errors::kTimeout
+    CHECK_EQ(ch.pendingCount(), 0);
+}
+
+static void testOversizeLine()
+{
+    RpcChannel ch;
+    bool sawProtocolError = false;
+    QObject::connect(&ch, &RpcChannel::protocolError,
+                     [&](const QString &) { sawProtocolError = true; });
+
+    ch.feed(QByteArray("x").repeated(RpcChannel::kMaxLineBytes + 10) + "\n");
+    CHECK(sawProtocolError);
+}
+
+// ---------------------------------------------------------------------------
+// PluginLog：环形缓冲
+// ---------------------------------------------------------------------------
+
+static void testLogRing()
+{
+    PluginLog log(3);
+    for (int i = 0; i < 5; ++i) {
+        log.append(QStringLiteral("p"), QStringLiteral("line %1").arg(i));
+    }
+    const QStringList lines = log.lines(QStringLiteral("p"));
+    CHECK_EQ(lines.size(), 3);
+    CHECK_EQ(lines.first(), QStringLiteral("line 2"));
+    CHECK_EQ(lines.last(), QStringLiteral("line 4"));
+}
+
+// ---------------------------------------------------------------------------
+// ProcessHost：受管进程的退出语义
+// ---------------------------------------------------------------------------
+
+static Manifest makeCmdManifest(const QStringList &args, int restartAttempts = 0)
+{
+    Manifest m;
+    m.id = QStringLiteral("cmdtest");
+    m.name = QStringLiteral("cmd");
+    m.version = QStringLiteral("1.0.0");
+    m.valid = true;
+    m.runtimeType = RuntimeType::Process;
+    m.stdio = StdioMode::Inherit;
+    m.dir = QStringLiteral("C:/Windows/System32");
+    m.entry = QStringLiteral("cmd.exe");
+    m.args = args;
+    m.readyTimeoutMs = 200;
+    m.restartMaxAttempts = restartAttempts;
+    return m;
+}
+
+/** 启动并等到终态；返回最终状态 */
+static PluginState runToFinal(ProcessHost &host, int waitMs = 5000)
+{
+    QEventLoop loop;
+    QObject::connect(&host, &ProcessHost::stateChanged, &loop,
+                     [&](PluginState s, const QString &) {
+                         if (s == PluginState::Stopped || s == PluginState::Crashed
+                             || s == PluginState::Failed) {
+                             loop.quit();
+                         }
+                     });
+    QTimer::singleShot(waitMs, &loop, &QEventLoop::quit);
+    loop.exec();
+    return host.state();
+}
+
+/**
+ * 探测当前环境能否创建子进程管道。
+ *
+ * 某些受限环境（沙箱 / 作业对象）里 QProcess 的 _pipe 会失败并给出
+ * 「pipe: 操作已成功完成」这种 errno=0 的假错误。此时进程用例无法验证，
+ * 应当明确跳过，而不是伪装成代码失败。
+ */
+static bool canSpawnProcess()
+{
+    static bool probed = false;
+    static bool supported = false;
+    if (probed) return supported;
+    probed = true;
+
+    QProcess probe;
+    probe.setProgram(QStringLiteral("C:/Windows/System32/cmd.exe"));
+    probe.setArguments({QStringLiteral("/c"), QStringLiteral("exit 0")});
+    probe.start();
+    supported = probe.waitForStarted(2000);
+    if (supported) probe.waitForFinished(2000);
+    return supported;
+}
+
+static void testProcessCleanExit()
+{
+    if (!canSpawnProcess()) return;
+    if (!QFileInfo::exists(QStringLiteral("C:/Windows/System32/cmd.exe"))) {
+        std::printf("[rpc] 跳过进程测试（没有 cmd.exe）\n");
+        return;
+    }
+
+    PluginLog log;
+    ProcessHost host(makeCmdManifest({QStringLiteral("/c"), QStringLiteral("exit 0")}), &log);
+
+    QString err;
+    const bool ok = host.start(&err);
+    if (!ok) std::fprintf(stderr, "  start error: %s\n", qPrintable(err));
+    CHECK(ok);
+    CHECK_EQ(runToFinal(host), PluginState::Stopped);
+
+    const QStringList lines = log.lines(QStringLiteral("cmdtest"));
+    CHECK(!lines.isEmpty());
+}
+
+static void testProcessNonZeroExitIsCrash()
+{
+    if (!canSpawnProcess()) return;
+    if (!QFileInfo::exists(QStringLiteral("C:/Windows/System32/cmd.exe"))) return;
+
+    PluginLog log;
+    // restartMaxAttempts=0：不自动重启，避免测试等待
+    ProcessHost host(makeCmdManifest({QStringLiteral("/c"), QStringLiteral("exit 3")}, 0), &log);
+
+    QString err;
+    CHECK(host.start(&err));
+    CHECK_EQ(runToFinal(host), PluginState::Crashed);
+}
+
+static void testProcessKillNow()
+{
+    if (!canSpawnProcess()) return;
+    if (!QFileInfo::exists(QStringLiteral("C:/Windows/System32/cmd.exe"))) return;
+
+    PluginLog log;
+    // ping 本机若干次，保证进程存活足够久
+    ProcessHost host(makeCmdManifest({QStringLiteral("/c"),
+                                      QStringLiteral("ping -n 20 127.0.0.1 > nul")}, 0), &log);
+
+    QString err;
+    CHECK(host.start(&err));
+    CHECK(host.isRunning());
+    CHECK(host.pid() > 0);
+
+    host.killNow();
+    CHECK(!host.isRunning());
+}
+
+/** 打印进程创建能力诊断（不计入通过/失败） */
+static void printSpawnDiagnostics()
+{
+    QProcess probe;
+    probe.setProgram(QStringLiteral("C:/Windows/System32/cmd.exe"));
+    probe.setArguments({QStringLiteral("/c"), QStringLiteral("exit 0")});
+    probe.start();
+    const bool piped = probe.waitForStarted(1500);
+    if (piped) probe.waitForFinished(1000);
+
+    const bool detached = QProcess::startDetached(QStringLiteral("C:/Windows/System32/cmd.exe"),
+                                                  {QStringLiteral("/c"), QStringLiteral("exit 0")});
+    std::printf("[rpc] 进程诊断：QProcess(管道)=%s, startDetached=%s\n",
+                piped ? "ok" : "fail", detached ? "ok" : "fail");
+}
+
+int runRpcTests()
+{
+    printSpawnDiagnostics();
+
+    testFrameSingleLine();
+    testFrameAcrossChunks();
+    testFrameCrlfAndBlank();
+    testNonJsonGoesToLog();
+    testRequestDetection();
+    testResponsePairing();
+    testResponseError();
+    testCallTimeout();
+    testOversizeLine();
+
+    testLogRing();
+
+    if (!canSpawnProcess()) {
+        std::printf("[rpc] 提示：当前环境无法创建子进程管道，已跳过 3 个进程用例"
+                    "（请在桌面环境复跑本程序验证）\n");
+    }
+    testProcessCleanExit();
+    testProcessNonZeroExitIsCrash();
+    testProcessKillNow();
+
+    std::printf("[rpc] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
+    return g_fail;
+}

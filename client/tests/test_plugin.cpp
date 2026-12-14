@@ -10,6 +10,9 @@
 #include <cstdio>
 
 #include "core/PluginManager.h"
+#include "xpr/Kernel.h"
+#include "xpr/Manifest.h"
+#include "xpr/ManifestValidator.h"
 
 using namespace tychat;
 
@@ -60,7 +63,13 @@ static void writePlugin(const QString &root, const QString &id, const QJsonObjec
     f.close();
 
     if (createEntry) {
-        const QString entry = manifest.value(QStringLiteral("entry")).toString();
+        QString entry = manifest.value(QStringLiteral("entry")).toString();
+        if (entry.isEmpty()) {
+            entry = manifest.value(QStringLiteral("runtime"))
+                        .toObject()
+                        .value(QStringLiteral("entry"))
+                        .toString();
+        }
         if (!entry.isEmpty()) {
             QFile e(dir + QLatin1Char('/') + entry);
             e.open(QIODevice::WriteOnly);
@@ -264,6 +273,370 @@ static void testExpandPath()
     CHECK(expanded.contains(QStringLiteral("TYChat")));
 }
 
+// ---------------------------------------------------------------------------
+// XPR 内核：契约版本、兼容映射、拒绝原因
+// ---------------------------------------------------------------------------
+
+static QJsonObject baseV2Manifest(const QString &id)
+{
+    QJsonObject runtime;
+    runtime.insert(QStringLiteral("type"), QStringLiteral("process"));
+    runtime.insert(QStringLiteral("entry"), QStringLiteral("run.exe"));
+    runtime.insert(QStringLiteral("args"), QJsonArray{ QStringLiteral("--host-bridge") });
+    runtime.insert(QStringLiteral("readyTimeoutMs"), 3000);
+
+    QJsonObject requiresObj;
+    requiresObj.insert(QStringLiteral("hostApi"), 1);
+
+    QJsonArray caps;
+    caps.append(QStringLiteral("service.demo"));
+
+    QJsonObject menu;
+    menu.insert(QStringLiteral("id"), QStringLiteral("demo.start"));
+    menu.insert(QStringLiteral("slot"), QStringLiteral("menu.services"));
+    menu.insert(QStringLiteral("label"), QStringLiteral("启动演示"));
+    menu.insert(QStringLiteral("action"), QStringLiteral("plugin.start"));
+    QJsonArray menus;
+    menus.append(menu);
+
+    QJsonObject contributes;
+    contributes.insert(QStringLiteral("capabilities"), caps);
+    contributes.insert(QStringLiteral("menus"), menus);
+
+    QJsonArray subs;
+    subs.append(QStringLiteral("chat.message.inbound"));
+
+    QJsonObject o;
+    o.insert(QStringLiteral("apiVersion"), 1);
+    o.insert(QStringLiteral("id"), id);
+    o.insert(QStringLiteral("name"), QStringLiteral("演示插件"));
+    o.insert(QStringLiteral("version"), QStringLiteral("1.0.0"));
+    o.insert(QStringLiteral("runtime"), runtime);
+    o.insert(QStringLiteral("requires"), requiresObj);
+    o.insert(QStringLiteral("contributes"), contributes);
+    o.insert(QStringLiteral("subscriptions"), subs);
+    return o;
+}
+
+static void testApiVersionDefaultsToOne()
+{
+    const QString root = makeRoot(QStringLiteral("apiversion-default"));
+    // 旧清单：完全没有 apiVersion 字段 → 按 1 处理并标记 legacy
+    writePlugin(root, QStringLiteral("hub"), baseManifest(QStringLiteral("hub")));
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 1);
+
+    const xpr::Manifest m = k.findById(QStringLiteral("hub"));
+    CHECK(m.valid);
+    CHECK(m.legacy);
+    CHECK_EQ(m.apiVersion, 1);
+    CHECK_EQ(m.hostApi, 1);
+}
+
+static void testApiVersionTooNew()
+{
+    const QString root = makeRoot(QStringLiteral("apiversion-new"));
+    QJsonObject m = baseV2Manifest(QStringLiteral("future"));
+    m.insert(QStringLiteral("apiVersion"), xpr::kApiVersion + 1);
+    writePlugin(root, QStringLiteral("future"), m);
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 0);
+    CHECK_EQ(k.rejections().size(), 1);
+    CHECK(!k.rejections().isEmpty());
+    if (!k.rejections().isEmpty()) {
+        CHECK(k.rejections().first().reason.contains(QStringLiteral("apiVersion")));
+    }
+}
+
+static void testLegacyTypeMapping()
+{
+    const QString root = makeRoot(QStringLiteral("legacy-map"));
+    writePlugin(root, QStringLiteral("hub"), baseManifest(QStringLiteral("hub"), QStringLiteral("server")));
+    writePlugin(root, QStringLiteral("toolbox"), baseManifest(QStringLiteral("toolbox"), QStringLiteral("tool")));
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 2);
+
+    const xpr::Manifest server = k.findById(QStringLiteral("hub"));
+    CHECK(server.capabilities.contains(QStringLiteral("service.server")));
+    CHECK_EQ(server.legacyType, QStringLiteral("server"));
+
+    const xpr::Manifest tool = k.findById(QStringLiteral("toolbox"));
+    CHECK(tool.capabilities.contains(QStringLiteral("tool")));
+    CHECK_EQ(tool.legacyType, QStringLiteral("tool"));
+    CHECK(k.hasCapability(QStringLiteral("tool")));
+}
+
+static void testDuplicateId()
+{
+    const QString root = makeRoot(QStringLiteral("dupid"));
+    writePlugin(root, QStringLiteral("one"), baseManifest(QStringLiteral("same")));
+    writePlugin(root, QStringLiteral("two"), baseManifest(QStringLiteral("same")));
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 1);
+    CHECK_EQ(k.rejections().size(), 1);
+}
+
+static void testV2Manifest()
+{
+    const QString root = makeRoot(QStringLiteral("v2"));
+    writePlugin(root, QStringLiteral("demo"), baseV2Manifest(QStringLiteral("demo")));
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 1);
+
+    const xpr::Manifest m = k.findById(QStringLiteral("demo"));
+    CHECK(m.valid);
+    CHECK(!m.legacy);
+    CHECK_EQ(m.apiVersion, 1);
+    CHECK(m.isProcess());
+    CHECK_EQ(m.entry, QStringLiteral("run.exe"));
+    CHECK_EQ(m.args.size(), 1);
+    CHECK_EQ(m.readyTimeoutMs, 3000);
+    CHECK_EQ(m.subscriptions.size(), 1);
+    CHECK(m.capabilities.contains(QStringLiteral("service.demo")));
+    CHECK(!m.manifestHash.isEmpty()); // M1 增量对账依赖的清单指纹
+    CHECK_EQ(m.menus.size(), 1);
+    CHECK_EQ(m.menus.first().slot, QStringLiteral("menu.services"));
+    CHECK_EQ(m.menus.first().action, QStringLiteral("plugin.start"));
+}
+
+static void testBuiltinRendererMapping()
+{
+    const QString root = makeRoot(QStringLiteral("builtin-map"));
+
+    QJsonObject m = baseManifest(QStringLiteral("mgr"), QStringLiteral("builtin"));
+    m.insert(QStringLiteral("entry"), QString());
+
+    QJsonObject panel;
+    panel.insert(QStringLiteral("title"), QStringLiteral("插件"));
+    panel.insert(QStringLiteral("type"), QStringLiteral("plugin-manager"));
+    QJsonObject ui;
+    ui.insert(QStringLiteral("panel"), panel);
+    m.insert(QStringLiteral("ui"), ui);
+
+    writePlugin(root, QStringLiteral("mgr"), m, false);
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 1);
+
+    const xpr::Manifest km = k.findById(QStringLiteral("mgr"));
+    CHECK(km.runtimeType == xpr::RuntimeType::InProcess);
+    CHECK_EQ(km.panels.size(), 1);
+    CHECK_EQ(km.panels.first().renderer, QStringLiteral("builtin.manager"));
+    CHECK(km.panels.first().valid);
+
+    // 门面投影：v1 的 UI 代码仍然看到 plugin-manager
+    PluginManager pm;
+    CHECK_EQ(pm.scan(root), 1);
+    const PluginInfo info = pm.findFirst(QStringLiteral("builtin"));
+    CHECK(info.builtin);
+    CHECK_EQ(info.panel.type, QStringLiteral("plugin-manager"));
+    CHECK_EQ(info.panel.title, QStringLiteral("插件"));
+}
+
+static void testPanelTraversalRejected()
+{
+    const QString root = makeRoot(QStringLiteral("panel-traversal"));
+
+    // 在插件目录之外放一个 html，验证面板路径不能越界
+    QDir().mkpath(root + QStringLiteral("/outside"));
+    QFile out(root + QStringLiteral("/outside/evil.html"));
+    out.open(QIODevice::WriteOnly);
+    out.write("<html>evil</html>");
+    out.close();
+
+    QJsonObject m = baseManifest(QStringLiteral("hub"));
+    QJsonObject panel;
+    panel.insert(QStringLiteral("title"), QStringLiteral("越界"));
+    panel.insert(QStringLiteral("file"), QStringLiteral("../../outside/evil.html"));
+    QJsonObject ui;
+    ui.insert(QStringLiteral("panel"), panel);
+    m.insert(QStringLiteral("ui"), ui);
+    writePlugin(root, QStringLiteral("hub"), m);
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 1);
+
+    const xpr::Manifest km = k.findById(QStringLiteral("hub"));
+    CHECK_EQ(km.panels.size(), 1);
+    CHECK(!km.panels.first().valid); // 面板被拒，但插件本身仍可用
+    CHECK(km.panels.first().absPath.isEmpty());
+}
+
+static void testSiblingPrefixTraversal()
+{
+    const QString root = makeRoot(QStringLiteral("prefix-traversal"));
+
+    // 与 hub 同级的 hub2 目录里放一个 exe：
+    // 按裸前缀比较会把 ExPlugin/hub2/x.exe 误判成「在 ExPlugin/hub 内」
+    QDir().mkpath(root + QStringLiteral("/ExPlugin/hub2"));
+    QFile evil(root + QStringLiteral("/ExPlugin/hub2/x.exe"));
+    evil.open(QIODevice::WriteOnly);
+    evil.write("x");
+    evil.close();
+
+    QJsonObject m = baseManifest(QStringLiteral("hub"));
+    m.insert(QStringLiteral("entry"), QStringLiteral("../hub2/x.exe"));
+    writePlugin(root, QStringLiteral("hub"), m, false);
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 0);
+    CHECK_EQ(k.rejections().size(), 1);
+}
+
+static void testStdioDefaultsToInherit()
+{
+    const QString root = makeRoot(QStringLiteral("stdio"));
+    // 旧清单：没有 runtime → 默认继承 stdio，保持 startDetached 语义
+    writePlugin(root, QStringLiteral("inherited"), baseManifest(QStringLiteral("inherited")));
+
+    // 显式声明 rpc 桥接
+    QJsonObject runtime;
+    runtime.insert(QStringLiteral("type"), QStringLiteral("process"));
+    runtime.insert(QStringLiteral("entry"), QStringLiteral("run.exe"));
+    runtime.insert(QStringLiteral("stdio"), QStringLiteral("rpc"));
+
+    QJsonObject bridged = baseV2Manifest(QStringLiteral("bridged"));
+    bridged.insert(QStringLiteral("runtime"), runtime);
+    writePlugin(root, QStringLiteral("bridged"), bridged);
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 2);
+    CHECK(k.findById(QStringLiteral("inherited")).stdio == xpr::StdioMode::Inherit);
+    CHECK(k.findById(QStringLiteral("bridged")).stdio == xpr::StdioMode::Rpc);
+}
+
+static void testScanIsReconcile()
+{
+    const QString root = makeRoot(QStringLiteral("reconcile"));
+    writePlugin(root, QStringLiteral("hub"), baseManifest(QStringLiteral("hub")));
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 1);
+
+    const QString hash1 = k.findById(QStringLiteral("hub")).manifestHash;
+    const xpr::PluginState state1 = k.findById(QStringLiteral("hub")).state;
+    CHECK(!hash1.isEmpty());
+
+    // 清单没变：刷新不能击落实例状态
+    CHECK_EQ(k.scan(root), 1);
+    CHECK_EQ(k.findById(QStringLiteral("hub")).manifestHash, hash1);
+    CHECK(k.findById(QStringLiteral("hub")).state == state1);
+
+    // 清单被改：标记 NeedsRestart
+    QJsonObject changed = baseManifest(QStringLiteral("hub"));
+    changed.insert(QStringLiteral("description"), QStringLiteral("改过的说明"));
+    writePlugin(root, QStringLiteral("hub"), changed);
+
+    CHECK_EQ(k.scan(root), 1);
+    CHECK(k.findById(QStringLiteral("hub")).state == xpr::PluginState::NeedsRestart);
+}
+
+static void testRemovedPlugin()
+{
+    const QString root = makeRoot(QStringLiteral("removed"));
+    writePlugin(root, QStringLiteral("hub"), baseManifest(QStringLiteral("hub")));
+    writePlugin(root, QStringLiteral("toolbox"), baseManifest(QStringLiteral("toolbox"), QStringLiteral("tool")));
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 2);
+
+    QDir(root + QStringLiteral("/ExPlugin/toolbox")).removeRecursively();
+
+    CHECK_EQ(k.scan(root), 1);
+    CHECK(k.removedIds().contains(QStringLiteral("toolbox")));
+    CHECK(!k.findById(QStringLiteral("toolbox")).valid);
+}
+
+static void testDependencyCycle()
+{
+    const QString root = makeRoot(QStringLiteral("cycle"));
+
+    QJsonObject requiresA;
+    requiresA.insert(QStringLiteral("plugins"), QJsonArray{ QStringLiteral("b") });
+    QJsonObject a = baseManifest(QStringLiteral("a"));
+    a.insert(QStringLiteral("requires"), requiresA);
+
+    QJsonObject requiresB;
+    requiresB.insert(QStringLiteral("plugins"), QJsonArray{ QStringLiteral("a") });
+    QJsonObject b = baseManifest(QStringLiteral("b"));
+    b.insert(QStringLiteral("requires"), requiresB);
+
+    writePlugin(root, QStringLiteral("a"), a);
+    writePlugin(root, QStringLiteral("b"), b);
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 0);
+    CHECK_EQ(k.rejections().size(), 2);
+    CHECK(!k.rejections().isEmpty());
+    if (!k.rejections().isEmpty()) {
+        CHECK(k.rejections().first().reason.contains(QStringLiteral("循环依赖")));
+    }
+}
+
+static void testExpandPathVariables()
+{
+    // 变量表来自 shared/plugin-api.h：%PROGRAMDATA% / %USERPROFILE% 必须能展开
+    const QString expanded = xpr::Kernel::expandPath(
+        QStringLiteral("%PROGRAMDATA%/%USERPROFILE%"));
+    CHECK(!expanded.contains(QLatin1Char('%')));
+}
+
+static void testRealPluginSamples()
+{
+    // build/client/bin → 项目根
+    const QString root = QDir(QCoreApplication::applicationDirPath())
+                             .absoluteFilePath(QStringLiteral("../../.."));
+
+    // 样本一：客户端便携目录里的内置插件（builtin + plugin-manager 面板）
+    const QString appDir = root + QStringLiteral("/dist/TYChat");
+    if (QDir(xpr::Kernel::pluginDirOf(appDir)).exists()) {
+        xpr::Kernel k;
+        CHECK(k.scan(appDir) >= 1);
+
+        const xpr::Manifest mgr = k.findById(QStringLiteral("ExPluginManager"));
+        CHECK(mgr.valid);
+        if (mgr.valid) {
+            CHECK(!mgr.isProcess());
+            CHECK(mgr.legacy);
+            CHECK_EQ(mgr.legacyType, QStringLiteral("builtin"));
+            CHECK_EQ(mgr.panels.size(), 1);
+            if (!mgr.panels.isEmpty()) {
+                CHECK_EQ(mgr.panels.first().renderer, QStringLiteral("builtin.manager"));
+                CHECK(mgr.panels.first().valid);
+            }
+        }
+    } else {
+        std::printf("[plugin] 跳过 dist 客户端样本（目录不存在）\n");
+    }
+
+    // 样本二：Hub 插件目录（server + 两条菜单 + html 面板）
+    const QString hubDir = root + QStringLiteral("/dist/TYChat-Hub-Plugin");
+    if (QFileInfo::exists(hubDir + QStringLiteral("/plugin.json"))) {
+        QString err;
+        const xpr::Manifest hub = xpr::validatePluginDir(hubDir, &err);
+        CHECK(hub.valid);
+        if (hub.valid) {
+            CHECK(hub.isProcess());
+            CHECK(hub.legacy);
+            CHECK_EQ(hub.legacyType, QStringLiteral("server"));
+            CHECK(hub.capabilities.contains(QStringLiteral("service.server")));
+            CHECK_EQ(hub.menus.size(), 2);
+            CHECK_EQ(hub.panels.size(), 1);
+            if (!hub.panels.isEmpty()) {
+                CHECK_EQ(hub.panels.first().renderer, QStringLiteral("html"));
+                CHECK(hub.panels.first().valid);
+            }
+        }
+    } else {
+        std::printf("[plugin] 跳过 Hub 插件样本（目录不存在）\n");
+    }
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -277,6 +650,21 @@ int runPluginTests()
     testUiInjection();
     testPanelMissing();
     testExpandPath();
+
+    testApiVersionDefaultsToOne();
+    testApiVersionTooNew();
+    testLegacyTypeMapping();
+    testDuplicateId();
+    testV2Manifest();
+    testBuiltinRendererMapping();
+    testPanelTraversalRejected();
+    testSiblingPrefixTraversal();
+    testStdioDefaultsToInherit();
+    testScanIsReconcile();
+    testRemovedPlugin();
+    testDependencyCycle();
+    testExpandPathVariables();
+    testRealPluginSamples();
 
     std::printf("[plugin] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

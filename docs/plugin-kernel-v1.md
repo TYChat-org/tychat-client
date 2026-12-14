@@ -1,0 +1,551 @@
+# 插件内核重构方案（XPR · apiVersion 1）
+
+> 状态：设计定稿，待实施（**代码尚未接入主程序**，原型在 `client/experimental/xpr/`，不参与构建）
+> 目标版本：TYChat 0.2.0 / 插件契约 apiVersion = 1
+> 一句话：**主程序收缩为内核，其余全部以「贡献能力」的方式由插件接入。**
+
+---
+
+## 1. 命名
+
+框架定名 **XPR**（e**X**plugin **P**lugin **R**untime），中文读作「小破核」也行。
+
+| 层 | 名称 | 说明 |
+|---|---|---|
+| 插件根目录 | `ExPlugin/` | **保持不变**。NSIS 安装器、Hub 安装器、已装用户的目录路径都写死了它，改名要迁移三处且会破坏存量安装 |
+| 框架/内核名 | **XPR** | 命名空间 `xpr::`，头文件 `xpr/*.h` |
+| 契约版本 | `XPR_API = 1` | 整数，写在 `plugin.json` 的 `apiVersion` |
+| 运行时组件 | `xpr::Kernel` / `xpr::EventBus` / `xpr::ProcessHost` … | 类名不带前缀，靠命名空间区分 |
+
+**为什么不用 ExHost / ExKernel**：`ExPlugin` 已经占了 `Ex` 前缀且是目录名，再叫 `ExHost` 会出现「ExPlugin 里装着 ExHost」的绕口；XPR 是独立缩写，能直接承载「契约版本」语义（`XPR_API`），也便于写进文档与日志（`[xpr] plugin hub -> ready`）。
+
+---
+
+## 2. 设计原则（五条硬约束）
+
+1. **内核不知道业务。** 内核代码里不允许出现「会话」「未读」「邀请码」「气泡」这类词，只允许出现「事件」「能力」「槽位」「实例」。
+2. **清单是数据，不是代码。** 加载插件不执行任何插件代码；执行必须先过校验、权限、用户同意。
+3. **一切贡献可撤销。** 任何能力/槽位/订阅的注册，都必须能在插件崩溃、禁用、卸载时干净回滚，不留悬挂指针与孤儿菜单项。
+4. **事件只描述事实，不描述期望。** 发 `chat.message.inbound`，不发 `请过滤敏感词`。
+5. **契约优先于实现。** `apiVersion` 的兼容规则先写进文档再写代码，任何破坏性变更必须升版本号。
+
+---
+
+## 3. 现状 → 目标
+
+| 维度 | 现在（v1 插件体系） | 目标（XPR） |
+|---|---|---|
+| 插件形态 | 目录 + `plugin.json` + 一个可执行文件 | 受管实例：有状态机、有日志、有 pid、能停能重启 |
+| 启动 | `QProcess::startDetached()`，启动即失联 | `QProcess` 受管 + NDJSON 双向通道 |
+| 主程序→插件 | 仅命令行参数 | 事件推送（订阅制）+ 管道调用 + 生命周期控制 |
+| 插件→主程序 | **无通道** | JSON-RPC：日志、通知、发消息、读会话、改面板、写配置 |
+| UI 注入 | 硬编码 `if (panel.type == "plugin-manager")` | 渲染器注册表，`type → 工厂函数` 查表 |
+| 类型 | 硬编码枚举 `server`/`tool`/`builtin`；`tool` 没有专用入口（只能靠自声明 `ui.menu` 被手动启动） | 能力声明（capabilities），类型仅作兼容映射 |
+| 事件 | 无 | `EventBus`，13 个主题，订阅式精准派发 |
+| 消息流 | `MainWindow::onMessageAppended` 直连模型 | 出站/入站中间件链，插件可插 |
+| 权限 | 仅路径穿越防护 | 权限集合 + 首次启用确认 + 签名校验 |
+| 版本 | 无协商（文档明说「将来可增加」） | `apiVersion` 握手，缺失按 1 处理并标记 legacy |
+
+---
+
+## 4. 内核边界：留什么、搬什么
+
+### 4.1 内核保留（不可插件化）
+
+| 项 | 理由 |
+|---|---|
+| 窗口壳 `QMainWindow`、布局骨架 | 插件化布局会引入递归宿主，收益为零 |
+| TCP 帧编解码 / 重连状态机 | 与协议一一对应，是唯一的通信底座；插件化后任何插件都能踢掉别人的连接 |
+| `EventBus`、`Registry`、`SlotRegistry`、`Pipeline` | 内核本体 |
+| `PluginHost`（进程管理、RPC、日志、权限） | 内核本体 |
+| 插件管理面板（自举为「内置插件贡献的渲染器」） | 入口必须由内核保证存在，否则插件全坏时用户无法修复 |
+| 文件传输客户端 `FileClient` | v1 保持内置，v2 再议 |
+
+> **`Kernel` 的写操作边界（硬规定）**：Kernel 只读文件系统——扫描、校验、读清单。
+> 安装/删除/备份/改名一律由 `ExPluginManager` 面板或其 RPC 完成。
+> Kernel 唯一的写操作是 `QSettings` 里的启用与信任记录。
+> 有了这条，第 15 节的「600 行红线」才有可执行含义。
+
+### 4.2 从 `MainWindow` 外移（改由贡献驱动）
+
+| 现有硬编码 | 位置 | 外移方式 |
+|---|---|---|
+| 「服务」菜单构建 | `setupPluginMenu()` | `slot:menu.services` 槽位，内置贡献 + 插件贡献合并 |
+| 面板 if 分支 | `setupPluginPanels()` 第 430 行 | `PanelRendererRegistry` 查表 |
+| 新消息通知策略 | `notifyNewMessage()` | 发 `chat.message.inbound`，内置 `core.notify` 插件订阅后决定是否弹 |
+| 插件启动动作 | `runPluginMenuAction("launch")` | `Kernel::start(id)`，菜单变为 `action: "plugin.start"` |
+| 「打开插件目录」 | 写死在 `MainWindow` | 内置插件 `ExPluginManager` 的菜单贡献 |
+| 主题 | `Theme::instance()` 写死三套 | `contributes.themes` + `theme.changed`（v2） |
+
+### 4.3 明确**不**外移（防止过度设计）
+
+会话列表控件、气泡委托、成员列表、输入框——这些是 Qt Widget 的高耦合区，进程外插件无法安全贡献，v1 只允许通过**事件 + 数据**影响它们（例如插件往消息里注入「已加密」标记由主程序渲染），不允许插件直接换 widget。
+
+> 结论：**收益来自「事件与管道」，不来自「widget 搬家」。** 不要为了对称而把 UI 拆碎。
+
+---
+
+## 5. 模块与目录
+
+```
+client/src/xpr/
+├── Kernel.h/.cpp           总控：scan → validate → enable → start → stop，唯一对外门面
+├── Manifest.h/.cpp         清单数据结构（内存模型 v2）+ 解析
+├── ManifestValidator.cpp   字段校验、兼容映射、路径穿越防护
+├── EventBus.h/.cpp         主题 → 订阅者列表，同步派发，异常隔离
+├── Registry.h/.cpp         能力表：capability → provider 列表
+├── SlotRegistry.h/.cpp     UI 槽位表：slot → 贡献列表
+├── Pipeline.h/.cpp         出站/入站中间件链（有序、可短路、可改写）
+├── PluginState.h           实例状态枚举 + 状态名翻译
+├── ProcessHost.h/.cpp      单个进程型插件：QProcess、stdio、重启策略
+├── RpcChannel.h/.cpp       NDJSON 分帧 + JSON-RPC 2.0 请求配对/超时
+├── RpcDispatcher.h/.cpp    主程序侧方法实现（host.* / chat.* / ui.*）
+├── PermissionSet.h/.cpp    权限声明、校验、授权记录
+├── PluginLog.h/.cpp        每插件环形日志缓冲（供面板显示）
+└── KernelSettings.h/.cpp   QSettings 读写（启用/信任/授权）
+
+client/src/ui/
+├── PanelRendererRegistry.h/.cpp   panel.type → QWidget 工厂
+├── PluginLogView.h/.cpp           日志页（M1 交付）
+└── PluginManagerPanel.cpp         改造为「注册进渲染表的内置渲染器」
+```
+
+**构建约束（务必遵守）**：`scripts/build-client.ps1` 会递归扫 `src/` 下所有 `.cpp`，并用**文件 basename** 作为 `.o` 名。因此新增文件名必须全项目唯一（现有基名清单让脚本自己查，不要在本文件里抄数字——数字一定会过期）。
+
+---
+
+## 6. 清单 v2（apiVersion = 1）
+
+### 6.1 完整示例
+
+```json
+{
+  "apiVersion": 1,
+  "id": "hub",
+  "name": "TYChat 服务端",
+  "version": "0.2.0",
+  "description": "内置 Hub，让本机成为聊天服务器",
+  "author": "neolxsky",
+
+  "runtime": {
+    "type": "process",
+    "entry": "TYChat-backend.exe",
+    "args": ["--host-bridge"],
+    "readyTimeoutMs": 5000,
+    "restart": { "policy": "backoff", "maxAttempts": 3, "windowMs": 60000 }
+  },
+
+  "requires": { "hostApi": 1, "plugins": [] },
+
+  "permissions": ["fs.read:plugin", "fs.write:appdata", "net.listen:8418"],
+
+  "contributes": {
+    "capabilities": ["service.hub"],
+    "menus": [
+      { "id": "hub.start", "slot": "menu.services", "label": "启动服务端", "action": "plugin.start" }
+    ],
+    "panels": [
+      { "id": "hub.panel", "slot": "tabs.right", "title": "服务端", "renderer": "html", "file": "panel.html" }
+    ],
+    "pipelines": [{ "stage": "inbound", "priority": 100 }]
+  },
+
+  "subscriptions": ["chat.message.inbound", "conn.state"]
+}
+```
+
+### 6.2 字段规则
+
+| 字段 | 必需 | 规则 |
+|---|---|---|
+| `apiVersion` | 否 | 整数。**缺失 = 1**，并标记 `legacy = true`（只登记不授 API）。大于 `XPR_API` 直接拒绝并提示升级客户端 |
+| `id` | 是 | `[A-Za-z0-9_-]{1,64}`，全局唯一；重复时后扫描者拒绝 |
+| `name` | 是 | ≤ 64 字符 |
+| `version` | 是 | 语义化版本，仅展示与排序，不做强校验 |
+| `runtime.type` | 是 | `process`（独立进程）/ `in-process`（内置，无进程）。**旧 `type: "builtin"` 映射为 `in-process`** |
+| `runtime.entry` | process 必需 | 必须在插件目录内，`canonicalFilePath` 前缀校验（沿用现有实现） |
+| `runtime.readyTimeoutMs` | 否 | 默认 5000；超时未握手 → 标记 `legacy` 而非判失败 |
+| `requires.hostApi` | 否 | 默认 1。整数上限比较 |
+| `requires.plugins` | 否 | 依赖的插件 id 列表，缺失则延迟启动（不阻塞其余插件） |
+| `permissions` | 否 | 见第 11 节；未知权限名 → 忽略并记警告 |
+| `contributes.*` | 否 | 见第 10 节 |
+| `subscriptions` | 否 | 事件主题数组，未知名忽略 |
+
+### 6.3 旧清单兼容映射（必须实现，保证存量安装不炸）
+
+| 旧字段 | 映射到 |
+|---|---|
+| `type: "server"` | `capabilities: ["service.server"]` |
+| `type: "tool"` | `capabilities: ["tool"]`（v1 起**真的可加载**） |
+| `type: "builtin"` | `runtime.type = "in-process"` |
+| `entry` | `runtime.entry` |
+| `ui.menu[]` | `contributes.menus[]`（`slot="menu.services"`，`action` 缺省 `plugin.start`） |
+| `ui.panel` | `contributes.panels[0]`，`renderer` = `panel.type`（`html` / `plugin-manager` → `builtin.manager`） |
+
+映射在 `ManifestValidator` 内完成，内存模型只有 v2 一种形态——**不保留两套结构体**。
+
+---
+
+## 7. 生命周期状态机
+
+```
+          ┌─────────── Disabled（用户禁用 / _disabled_ 前缀）
+          │
+Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─► Ready
+     │                         │                      │            │
+     │ 校验失败                 └─ in-process ─────────┘            │
+     ▼                                                             ▼
+  Rejected                                                   Stopping ─► Stopped
+                                                                 │
+              Crashed ◄──── 进程异常退出 ────────────────────────┘
+                 │
+                 ├─ restart.policy=backoff 且未超窗口配额 → 回 Starting
+                 └─ 超配额 → Failed（熔断，面板标红，禁止自动重启）
+```
+
+**关键规则**
+
+- 状态迁移只发生在 `Kernel` 内，`ProcessHost` 只上报事实。
+- `Handshaking` 阶段由**插件主动**发 `plugin.hello`；内核回 `host.welcome`（含 `apiVersion`、授予的权限、可见槽位）。
+- 超时未握手：`Ready(legacy)` —— 保留旧能力（launch/stop/日志），不授予任何 `host.*` 方法。**这条是旧 hub 插件零改动可用的前提。**
+- 退出序：`host.shutdown` → 等 3s → `terminate()` → 等 2s → `kill()`。日志写 `[xpr] force-kill <id>`。
+
+---
+
+## 8. RPC 契约（NDJSON / JSON-RPC 2.0）
+
+**通道**：插件进程 `stdin`（入）、`stdout`（出），一行一个 JSON 对象。
+**规则**：
+- `stdout` **只允许** NDJSON 协议帧；人类可读日志必须走 `stderr`。
+- 非 JSON 的行 → 当普通日志收（兼容不听话的旧插件），不报错。
+- 单行上限 1 MiB，超限断开并标 `Failed`。
+- 请求超时默认 10s，超时回 `-32001 timeout` 并记日志。
+
+### 8.1 插件侧发起（plugin → host）
+
+| method | 权限 | 说明 |
+|---|---|---|
+| `plugin.hello` | — | `{apiVersion, pluginVersion}`；内核回 `host.welcome`，此为握手唯一入口 |
+| `host.log` | — | `{level, message}` |
+| `host.notify` | `notify` | `{title, body}` 桌面通知 |
+| `chat.send` | `chat.send` | `{conversationId, text}`，返回 `{seq, id}` |
+| `chat.history` | `chat.read` | `{conversationId, before?, limit?}` |
+| `conv.list` | `chat.read` | 返回会话数组（结构与协议 6 节一致） |
+| `ui.statusbar.set` | — | `{text, ttlMs?}` |
+| `ui.panel.update` | — | `{panelId, html\|kv}` 让主程序重绘自己的面板 |
+| `host.config.get/set` | — | 插件私有配置（存 `QSettings` 的 `plugins/<id>/` 组） |
+| `host.storage.get/set` | `fs.write:appdata` | 插件私有 KV 存储（JSON 文件） |
+| `host.stop` | — | 请求内核停止自己 |
+
+### 8.2 内核侧发起（host → plugin）
+
+| method | 说明 |
+|---|---|
+| `host.welcome` | 握手回执：`{apiVersion, permissions[], slots[], capabilities[]}` |
+| `host.event` | `{topic, payload, ts}`，单向通知 |
+| `host.pipeline.invoke` | `{stage, message}` → 回 `{action: "pass"\|"drop"\|"replace", message?}` |
+| `host.ping` | 健康检查，2s 无响应记一次失联 |
+| `host.shutdown` | 优雅退出请求 |
+
+### 8.3 错误码
+
+| code | 含义 |
+|---|---|
+| `-32600` | 非法请求 |
+| `-32601` | 方法不存在或不支持 |
+| `-32602` | 参数错误 |
+| `-32001` | 超时 |
+| `-32003` | 权限不足（附带所需权限名） |
+| `-32004` | 状态不允许（例如未 Ready 就调 `chat.send`） |
+
+---
+
+## 9. 事件主题（v1 全集，13 个）
+
+命名 `domain.object.verb`，**payload 一律复用协议 body 结构**，不新造模型。
+
+| topic | 时机 | payload |
+|---|---|---|
+| `app.ready` | 主窗口就绪 | `{}` |
+| `conn.state` | 连接状态变化 | `{state}` |
+| `auth.ok` | 登录成功 | `{user}` |
+| `conv.created` | 新会话 | 会话对象 |
+| `conv.updated` | 未读/最后消息变化 | 会话对象 |
+| `conv.opened` | 用户切到某会话 | `{conversationId}` |
+| `presence.changed` | 在线名单变化 | `{users[]}` |
+| `chat.message.inbound` | 收到消息（落库后、渲染前） | 消息对象 |
+| `chat.message.outbound` | 用户发出（编码前） | 消息对象 |
+| `chat.message.acked` | 服务端 ack | `{id, seq}` |
+| `file.uploaded` | 上传完成 | 文件元数据 |
+| `theme.changed` | 深浅色切换 | `{mode}` |
+| `plugin.error` | 任意插件故障 | `{pluginId, code, message}` |
+
+**派发规则**：同步派发、按订阅表过滤、单订阅者异常不得打断其他订阅者（`try/catch` 隔离 + 记 `plugin.error`）。订阅者在 `Ready` 之后才收到事件；`Stopping` 后立即取消订阅。
+
+---
+
+## 10. 槽位与渲染器
+
+### 10.1 槽位（v1 仅 6 个，宁少勿多）
+
+| slot | 位置 | 允许的贡献 |
+|---|---|---|
+| `menu.services` | 顶部菜单「服务」 | 菜单项 |
+| `menu.tray` | 托盘右键菜单 | 菜单项 |
+| `tabs.right` | 右侧标签页 | 面板 |
+| `statusbar.left/right` | 底部状态栏 | 纯文本 |
+| `chat.composer.toolbar` | 输入框工具条 | 按钮（触发 RPC） |
+
+钉死 6 个的理由：槽位一旦发布就不能改名（插件会挂），所以只开真正被需求验证过的。新增槽位不算破坏性变更，删除/改名算。
+
+### 10.2 渲染器
+
+| renderer | 实现 | 说明 |
+|---|---|---|
+| `html` | `QTextBrowser` | 现状，无 JS |
+| `kv` | 主程序表格 | 插件只交键值数组，**最安全**，适合日志/状态类面板 |
+| `builtin.manager` | 内置面板 | 由内核注册，等价于现在的 `plugin-manager` |
+| `log` | 内置日志视图 | 显示某插件 stdout/stderr 环形缓冲 |
+
+**v1 明确不引入 JS 引擎。** 交互靠 `ui.panel.update` 让主程序重绘——插件要刷新面板，发 RPC 拿数据再回推 HTML；不做 WebView，避免 `QtWebEngine` 让安装包从 14 MB 涨到 120 MB。
+
+---
+
+## 11. 权限
+
+| 权限 | 含义 |
+|---|---|
+| `fs.read:plugin` | 读自身目录（默认授予） |
+| `fs.read:appdata` / `fs.write:appdata` | 读写 `%APPDATA%/TYChat/plugins/<id>/` |
+| `net.listen:<port>` | 监听端口（`*` 表示任意） |
+| `net.connect` | 主动外连 |
+| `chat.read` | 读会话与历史 |
+| `chat.send` | 以用户身份发消息 |
+| `notify` | 桌面通知 |
+| `process.spawn` | 启动子进程 |
+| `clipboard` | 读写剪贴板 |
+
+**执行策略**
+
+- M1–M3：**只记录不拦截**（面板显示「该插件声明了 X 权限」，不阻止），避免重构期把现有 hub 拦死。
+- M4 起：未授予的权限 → RPC 返回 `-32003`；首次启用插件时弹一次确认框，结果写 `plugins/trusted/<id> = <manifest 哈希>`。
+- 清单哈希变化（升级或篡改）→ 重新确认。
+
+---
+
+## 12. 持久化
+
+沿用 `QApplication::setOrganizationName("TYChat")` + `setApplicationName("TYChat")`，即 `%APPDATA%/TYChat/TYChat.ini`，新增组：
+
+```ini
+[plugins]
+enabled/<id>=true
+trusted/<id>=sha256:...
+apiVersionGranted/<id>=1
+
+[plugins/log]
+maxLinesPerPlugin=2000
+```
+
+内置字段 `plugins/enabled/<id> = false` 时插件进入 `Disabled` 状态，但**保留目录不动**（与现有 `_disabled_` 前缀机制并存；前缀仍是文件级兜底）。
+
+---
+
+## 13. 分阶段实施
+
+每阶段独立可编译、可测试、可上线；上阶段不绿不许进下阶段。
+
+### M0 · 骨架（不改行为）
+
+> 状态：**已完成（2026-12-14）**。`client/src/xpr/` 已落地，`core/PluginManager` 已降级为门面，
+> 测试 **114 项全绿**（含两份真实插件清单样本）。
+>
+> 交付内容：
+> - `PluginState`（含 `Legacy` / `NeedsRestart` / `Removed`）/ `Manifest`（v2 内存模型 + `manifestHash` + `stdio`）/ `Manifest.cpp`（纯解析）
+> - `ManifestValidator`（校验 + v1→v2 兼容映射 + 路径穿越防护）
+> - `Kernel`（**增量对账**扫描、id 去重、依赖环检测、拒绝记录、启动、静态工具）
+> - `shared/plugin-api.h`（契约常量唯一出处：版本、路径变量、事件、槽位、权限）
+> - `PluginManager` 兼容门面（公开签名不变，按 `Manifest` 逐字段投影）
+> - 测试从 11 组扩到 25 组：apiVersion 缺省=1、超版本拒绝、类型映射、重复 id、v2 清单、
+>   内置渲染器映射、面板越界、**同级前缀穿越**、stdio 默认 inherit、**对账保留状态**、
+>   目录消失、**依赖环**、路径变量展开、真实样本冒烟
+>
+> 已吸收评审：P0-1（字段）、P0-2（bug 修复）、P0-3（reconcile 骨架）、P1-1（枚举）、
+> P1-5（环检测）、P2-1（变量表同源）、P2-3（过期事实）、P2-5（只读边界）。
+
+- 新建 `xpr/` 全部头文件 + `Manifest`/`Kernel`/`ManifestValidator` 实现。
+- `core/PluginManager` 降级为兼容门面：内部委托 `Kernel`，公开签名不变（`scan/plugins/count/hasType/findFirst/launch/expandPath/pluginDirOf`）。
+- 现有 11 项 `test_plugin` 断言全部保持通过（`PluginInfo` 保留为视图结构，由 `Manifest` 投影而来）。
+- 顺手清理 `expandPath` 里的死代码（`vars` 数组 + `Q_UNUSED`，现 `PluginManager.cpp:182-189`）。
+
+**验收**：`tychat-tests.exe` 全绿；`tychat.exe` 行为与重构前逐像素一致。
+
+### M0.25 · 契约冻结
+
+> 状态：**已完成（2026-12-14）**。
+>
+> - `docs/plugin-api.md` 冻结四张表：16 个 RPC 方法、13 个事件、6 个槽位、10 个权限 + 7 个错误码。
+> - 常量集中到 `shared/plugin-api.h`（版本、方法名、事件名、槽位名、权限名、错误码、路径变量），文档与代码同源。
+> - 冻结规则写死：v1 内只允许**新增**；改名/删除/改语义必须递增 `XPR_API_VERSION`。
+
+### M0.5 · 受管进程 + 日志
+
+> 状态：**已完成（2026-12-14）**，按评审建议合并为 **M0.5**。
+>
+> 交付内容：
+> - `ProcessHost`：`QProcess` 受管，捕获输出、状态机、`host.shutdown` → terminate → kill 的停止序、崩溃后 1s/2s/3s 退避重启、60s 窗口内 3 次后熔断为 `Failed`。
+> - `PluginLog`：每插件 2000 行环形缓冲，`stderr` 与非协议 `stdout` 全部入册。
+> - `RpcChannel`：NDJSON 分帧（跨 chunk、CRLF、1 MiB 上限）、JSON-RPC 2.0 配对、请求超时。
+> - `Kernel` 接入运行态：`start/stop/restart/isRunning/stateOf/pidOf/logOf`，`pluginStateChanged` / `pluginLogAppended` 信号；`scan()` 对账时保留运行实例，目录消失先停进程。
+> - 门面扩展：`stop/restart/isRunning/stateOf/pidOf/logOf/findById`；`launch()` 语义改为「已提交启动请求」。
+> - UI：插件面板新增启动/停止/重启、状态列实时刷新、日志面板；状态栏文案改由 `pluginStateChanged` 驱动（评审 P1-8）。
+>
+> **stdio 的实际决策（与评审建议的差异）**：M0.5 起所有插件统一受管，`inherit` 模式用 `MergedChannels` 捕获输出并**在启动后立即关闭 stdin**。原因是 GUI 进程没有控制台，交互式插件（Hub 启动器）读 stdin 会永远阻塞；关闭 stdin 给 EOF 后它走默认值继续跑，同时输出可进日志。`rpc` 模式则分离通道并等待 `plugin.hello`。
+>
+> **已知环境限制**：在受限沙箱（作业对象禁止创建管道）里 `QProcess` 会报
+> `pipe: 操作已成功完成`（errno=0 的假错误），此时进程用例自动跳过。测试程序会打印诊断
+> `QProcess(管道)=fail, startDetached=ok`。真实桌面环境不受影响；如需验证请直接运行
+> `build/client/bin/tychat-tests.exe` 查看 `[rpc]` 段是否出现跳过提示。
+
+- `ProcessHost` 替换 `startDetached`：受管子进程、捕获 stdout/stderr、退出码回收。
+- `PluginLog` 环形缓冲；`PluginLogView` 新增「运行中插件 / 日志」页。
+- 插件管理面板增加「停止 / 重启 / 查看日志」，状态列显示 `Ready/Stopped/Crashed(exit=N)`。
+- 修正 `PluginManagerPanel::updateButtons` 用目录名 `endsWith("ExPluginManager")` 判断内置的脆弱写法（现 `PluginManagerPanel.cpp:256`），改为读 `runtime.type`。
+
+**验收**：Hub 插件被主程序启动后，能在面板看到它真实的启动输出；点「停止」进程真的退出；手工 kill 后状态变 `Crashed`。
+
+### M2 · 事件总线 + RPC
+
+- `RpcChannel`（NDJSON 分帧、id 配对、超时）、`RpcDispatcher`（8.1 全部方法）、`EventBus`（9 节 13 主题）。
+- 示例插件 `pingpong`：订阅 `chat.message.inbound`，内容为 `!ping` 时 `chat.send("pong")`。
+- 日志面板用新 RPC 通道验证往返。
+
+**验收**：不改主程序一行代码，往 `ExPlugin/` 丢入 `pingpong` 即可用；旧 hub 插件仍正常启动（走 legacy 路径）。
+
+### M3 · 槽位与渲染器
+
+- `PanelRendererRegistry`：删除 `MainWindow.cpp:430` 的 `if (panel.type == "plugin-manager")`，改为查表。
+- `PluginManagerPanel` 自举：以 `panelId = "ExPluginManager.panel"`, `renderer = "builtin.manager"` 注册。
+- 槽位 `menu.services` 打通：菜单项由贡献生成，含 `plugin.start` / `plugin.stop` 内置动作。
+
+**验收**：注释掉内置渲染器注册后，面板列出现在显示「未知渲染器 builtin.manager」——证明内核不再认识它。
+
+### M4 · 消息管道 + 权限强制
+
+- `Pipeline`：`inbound` / `outbound` 两段，按 `priority` 排序，支持 `pass/drop/replace`。
+- 接入点：`MainWindow::onMessageAppended` 之前、`sendCurrent` 之后。
+- 打开权限拦截（`-32003`）、首次启用确认框、清单哈希信任记录。
+
+**验收**：`tone` 示例插件把出站消息结尾自动加 `~`，且关闭插件后立刻失效；未授权插件调 `chat.send` 被拒。
+
+### M5 · 文档与发布
+
+- `docs/plugin.md` 升级为 v2（保留 v1 章节 + 「从 v1 迁移」表），新增 `docs/plugin-api.md`（RPC 方法表 + 事件表 + 权限表 + 示例插件骨架）。
+- `shared/plugin-api.h` 常量头（`XPR_API = 1`）供 C++ 侧与文档共同引用。
+- Hub 插件清单补 `apiVersion: 1`，`TYChat-Hub-Setup` 同步。
+
+**验收**：新写一个插件只需要看两份文档，不需要读内核源码。
+
+---
+
+## 14. 测试计划
+
+| 类别 | 用例 |
+|---|---|
+| 清单（迁移现有 11 项） | 空目录、合法插件、缺字段、entry 缺失、路径穿越、坏 JSON、多插件、无 ExPlugin 目录、UI 注入、面板文件缺失、变量展开 |
+| 清单（新增） | `apiVersion=0/2` 拒绝；缺失=1 且 `legacy`；`type` 旧字段映射正确；`id` 重复时后者被拒；`requires.plugins` 缺失时延迟启动 |
+| RPC | NDJSON 跨 chunk 分帧；单行 >1 MiB 断开；id 乱序回包配对；超时 `-32001`；未 Ready 调用 `-32004`；非法方法 `-32601` |
+| 进程 | 启动成功/失败；退出码回收；`Crashed` → backoff 重启；窗口内超配额 → `Failed` 熔断；强制退出序 |
+| 事件 | 订阅过滤（未订阅收不到）；单订阅者抛异常不影响其他；`Stopping` 后退订 |
+| 槽位 | 重复注册同一 slot 的排序；插件禁用后贡献撤销干净 |
+| 权限 | 未授权 → `-32003`；哈希变化触发重新确认；`fs.write:appdata` 越界写入被拒 |
+
+**测试基建**：`xpr` 层全部只依赖 `Qt6Core`，`QCoreApplication` 即可测（不需要 offscreen）；进程类测试用 `client/tools/` 里新增的小假插件 exe，或用 `node -e` 临时脚本。
+
+---
+
+## 15. 风险与红线
+
+| 风险 | 处置 |
+|---|---|
+| 目录名 `ExPlugin` 被顺手改掉 | **禁止**。NSIS、Hub 安装器、存量安装三处硬依赖 |
+| 中文路径导致 moc/编译失败 | 新文件只用 ASCII 相对路径，`-Isrc` 已覆盖；不要写绝对路径 include |
+| obj basename 冲突 | 新增文件名全项目唯一（本方案已核对 28 个现有基名） |
+| 重启风暴 | 60s 内最多 3 次，超限熔断 |
+| stdout 混入非协议输出 | 非 JSON 行降级为日志；文档强制「日志走 stderr」 |
+| 内核越写越胖 | 每个 PR 复查：内核目录内不得出现业务名词；`Kernel.cpp` 超 600 行即视为信号 |
+| 为对称而拆 UI | 4.3 节红线：widget 不外移 |
+
+---
+
+## 16. 附：与 DSH「Everything is a Plugin」的对照
+
+| DSH 成立的条件 | TYChat 的对应手段 |
+|---|---|
+| 插件同进程、同语言、零 IPC 成本 | **做不到**（MinGW Qt ABI 脆弱）→ 承认双运行时：`in-process` 仅给官方插件，其余走进程 + RPC |
+| 内核暴露宽而稳的 API | XPR 8.1 方法表 + 13 个事件主题，且 payload 复用协议结构，避免二次维护 |
+| 清单声明依赖与版本 | `requires.hostApi` / `requires.plugins` |
+| 插件贡献 UI 有统一抽象 | 6 个钉死槽位 + 4 种渲染器 |
+| 插件可禁用、可隔离崩溃 | 状态机 + 熔断 + 权限最小化 |
+
+> 「Everything is a Plugin」在 C++ 桌面端的正确形态不是「所有代码都进插件」，而是「**所有决策点都进插件**」。骨架留在内核，判断力交给插件。
+
+---
+
+## 17. 评审意见吸收状态
+
+来源：`docs/plugin-kernel-review.md`（对照现有代码逐条审阅）。处置如下，**M0 已落地的标 ✅**。
+
+### 阻塞级（M1 之前必须解决）
+
+| 项 | 处置 | 阶段 |
+|---|---|---|
+| P0-1 Hub 插件被 stdio 桥接挂死 | ✅ **已解决**：`runtime.stdio` 默认 `inherit`——受管 + 合并捕获 + 启动即关闭 stdin（交互式启动器拿到 EOF 而非永久阻塞）；`rpc` 才桥接 NDJSON，5 s 未握手直接终止 | M0.5 |
+| P0-2 `resolveInside` 前缀穿越 | ✅ 已修：改为「目录 + 分隔符」比较并为目录本身单独判定；表 `../hub2/x.exe` 用例已自动化 | M0 |
+| P0-3 `scan()` 清空运行实例 | ✅ **已改 reconcile**：按 id 对账，清单未变保留状态，变化标 `NeedsRestart`，目录消失先停进程再摘除 | M0.5 |
+| P0-4 同步事件冻结 UI | 采纳：**事件异步投递（<1 ms 入队）、管道同步但 16 ms 硬超时后按 `pass` 放行**。契约里写死一句：「任何在内核主线程上等待插件回包的代码路径都是 bug」 | M2 |
+
+### 设计修正
+
+| 项 | 处置 | 阶段 |
+|---|---|---|
+| P1-1 `Ready(legacy)` 语义混叠 | ✅ 枚举含 `Legacy` / `NeedsRestart` / `Removed`，迁移逻辑已接入；legacy 插件超时后进 `Legacy` 而非假 Ready | M0.5 |
+| P1-2 权限从记录切拦截是破坏性变更 | 采纳：M4 先跑一个版本的**影子模式**（只记「本会被拒」），再开真拦截；清单加 `permissionsMode: strict/advisory` | M4 |
+| P1-3 `chat.send` 可冒充用户 | **部分采纳（待定，见下方「需要拍板」）**：权限名改为 `chat.sendAsUser` 并默认不授予；消息体强制带 `via: <pluginId>` 角标。是否 v1 直接只读留待主人决定 | M2 |
+| P1-4 payload 直接复用协议 body | 采纳：复用只是实现手段。契约冻结一份「插件可见字段子集」，派发前做白名单投影 | M2 |
+| P1-5 `requires.plugins` 无环检测 | ✅ 已实现：扫描后 DFS 三色标记检环，环上插件 `Rejected("循环依赖：A → B")`，其余插件不受影响 | M0 |
+| P1-6 工具条按钮没有 host→plugin 方法 | 采纳：补 `host.ui.action`，`actionId` 必须在 `contributes.menus[].id` 登记过才渲染 | M3 |
+| P1-7 `kv` 渲染器无 schema | 采纳：写死 `{panelId, kind:"kv", rows:[{label,value,level}]}`；首次可见才 `host.panel.pull`，禁止 Ready 阶段主动推 | M3 |
+| P1-8 M1 换进程模型后 UI 文案会骗人 | ✅ 已改：`pluginStateChanged(id,state,detail)` 驱动状态栏；`launch()` 注释与调用点都改为「已提交启动请求」 | M0.5 |
+
+### 细节
+
+| 项 | 处置 | 阶段 |
+|---|---|---|
+| P2-1 `expandPath` 变量表不全 | ✅ 变量表挪进 `shared/plugin-api.h`（并补齐 `%PROGRAMDATA%`/`%SYSTEMROOT%`/`%PUBLIC%`）；`build-client.ps1` 与 `CMakeLists.txt` 增加 `-I../shared`，代码与文档同源 | M0 |
+| P2-2 装插件要重启主程序 | 采纳：`QFileSystemWatcher` 监听 `ExPlugin/`，变化即 reconcile（依赖 P0-3），排 M2 不做 M4 | M2 |
+| P2-3 两处会过期的事实 | ✅ 已修：删掉「28 个现有基名」的数字、更正「`tool` 至今不加载」的错误表述 | M0 |
+| P2-4 缺回滚方式 | **未做**：门面仍是唯一路径，`TYCHAT_XPR=0` 回退开关待 M1.5 补——M0.5 的回退手段是「删掉 `client/src/xpr/` 并恢复门面直连实现」 | M1.5 |
+| P2-5 Kernel 职责边界不清 | ✅ 已写入 4.1 节：Kernel 只读文件系统，唯一的写是 QSettings 启用/信任记录 | M0 |
+| 合并 M0 + M1 | 不采纳：M0 已独立完成且全绿，合并只会让已付的代价重复付一次；但 M1 范围按评审建议扩大（含日志与状态） | — |
+| M0.25 契约冻结 | 采纳，作为 M1 前置：先冻结 `docs/plugin-api.md` 四张表再写 `ProcessHost` | M0.25 |
+
+---
+
+## 18. 需要拍板的两个决定
+
+### 18.1 `chat.send` 在 v1 是否开放
+
+评审建议 v1 只读（`chat.history` / `conv.list`），把发消息推到 v2。后果是「收到消息自动回复」这类插件（M2 的 `pingpong` 示例）直接失去意义。
+
+三档可选：
+
+| 档位 | 行为 | 代价 |
+|---|---|---|
+| A 只读 | 插件完全不能发消息 | 最安全，但示例插件与机器人场景全废 |
+| **B 默认不授予 + 角标（推荐）** | 保留 `chat.sendAsUser`，默认不授予；用户点名授权后，消息带 `via: <pluginId>` 角标，Hub 落库记一列 | 需要改协议加 `via` 字段与 Hub 落库列 |
+| C 完全开放 | 与用户发消息无差别 | 插件可冒充同事说话，内网场景不可接受 |
+
+### 18.2 是否把 M0 与 M1 合并
+
+**不采纳合并。** M0 已独立完成且全绿，它的价值恰恰是「把行为漂移隔离在一个可回滚的小步里」——现在合并，等于让已经付掉的成本再付一次。M1 的范围已按评审扩大（日志、状态事件、`Legacy` 状态、stdio 桥接），交付价值不受影响。

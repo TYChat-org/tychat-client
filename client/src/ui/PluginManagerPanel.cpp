@@ -16,7 +16,9 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTextBrowser>
+#include <QTextEdit>
 #include <QUrl>
+#include <QVariant>
 #include <QVBoxLayout>
 
 namespace tychat {
@@ -26,6 +28,29 @@ namespace {
 const QString kDisabledPrefix = QStringLiteral("_disabled_");
 const QString kBackupFolder = QStringLiteral(".backups");
 
+/** 生命周期状态 → 面板文案 */
+QString stateText(xpr::PluginState state)
+{
+    switch (state) {
+    case xpr::PluginState::Discovered:    return QStringLiteral("已发现");
+    case xpr::PluginState::Validated:     return QStringLiteral("已校验");
+    case xpr::PluginState::Disabled:      return QStringLiteral("已禁用");
+    case xpr::PluginState::Armed:         return QStringLiteral("待启动");
+    case xpr::PluginState::Starting:      return QStringLiteral("启动中…");
+    case xpr::PluginState::Handshaking:   return QStringLiteral("握手中…");
+    case xpr::PluginState::Ready:         return QStringLiteral("运行中");
+    case xpr::PluginState::Legacy:        return QStringLiteral("运行中（legacy）");
+    case xpr::PluginState::NeedsRestart:  return QStringLiteral("清单已更新，需重启");
+    case xpr::PluginState::Stopping:      return QStringLiteral("停止中…");
+    case xpr::PluginState::Stopped:       return QStringLiteral("已停止");
+    case xpr::PluginState::Crashed:       return QStringLiteral("已崩溃");
+    case xpr::PluginState::Failed:        return QStringLiteral("失败");
+    case xpr::PluginState::Removed:       return QStringLiteral("已移除");
+    case xpr::PluginState::Rejected:      return QStringLiteral("被拒绝");
+    }
+    return QStringLiteral("未知");
+}
+
 } // namespace
 
 PluginManagerPanel::PluginManagerPanel(PluginManager *manager, QWidget *parent)
@@ -34,6 +59,13 @@ PluginManagerPanel::PluginManagerPanel(PluginManager *manager, QWidget *parent)
 {
     buildUi();
     refresh();
+
+    if (m_mgr) {
+        connect(m_mgr, &PluginManager::pluginStateChanged,
+                this, &PluginManagerPanel::onPluginStateChanged);
+        connect(m_mgr, &PluginManager::pluginLogAppended,
+                this, &PluginManagerPanel::onPluginLogAppended);
+    }
 }
 
 void PluginManagerPanel::buildUi()
@@ -58,6 +90,17 @@ void PluginManagerPanel::buildUi()
     m_table->setAlternatingRowColors(true);
 
     root->addWidget(m_table, 2);
+
+    // ---- 运行控制行（M0.5：受管进程）----
+    auto *runRow = new QHBoxLayout();
+    m_startBtn = new QPushButton(QStringLiteral("启动"), this);
+    m_stopBtn = new QPushButton(QStringLiteral("停止"), this);
+    m_restartBtn = new QPushButton(QStringLiteral("重启"), this);
+    runRow->addWidget(m_startBtn);
+    runRow->addWidget(m_stopBtn);
+    runRow->addWidget(m_restartBtn);
+    runRow->addStretch();
+    root->addLayout(runRow);
 
     // ---- 按钮行 ----
     auto *btnRow1 = new QHBoxLayout();
@@ -88,6 +131,13 @@ void PluginManagerPanel::buildUi()
     m_detail->setMaximumHeight(150);
     root->addWidget(m_detail, 1);
 
+    // ---- 日志（M0.5：受管进程的输出）----
+    m_logView = new QTextEdit(this);
+    m_logView->setReadOnly(true);
+    m_logView->setMaximumHeight(140);
+    m_logView->setPlaceholderText(QStringLiteral("选择插件查看运行日志"));
+    root->addWidget(m_logView);
+
     m_hint = new QLabel(this);
     m_hint->setProperty("role", "dim");
     m_hint->setWordWrap(true);
@@ -100,6 +150,9 @@ void PluginManagerPanel::buildUi()
     connect(m_deleteBtn, &QPushButton::clicked, this, &PluginManagerPanel::onDelete);
     connect(m_openBtn, &QPushButton::clicked, this, &PluginManagerPanel::onOpenDir);
     connect(m_installBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstall);
+    connect(m_startBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStart);
+    connect(m_stopBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStop);
+    connect(m_restartBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestart);
     connect(m_table, &QTableWidget::itemSelectionChanged, this, &PluginManagerPanel::onSelectionChanged);
 
     updateButtons();
@@ -149,11 +202,12 @@ void PluginManagerPanel::refresh()
         m_table->setItem(row, 0, new QTableWidgetItem(p.name));
         m_table->setItem(row, 1, new QTableWidgetItem(p.version));
         m_table->setItem(row, 2, new QTableWidgetItem(p.type));
-        m_table->setItem(row, 3, new QTableWidgetItem(QStringLiteral("已启用")));
+        m_table->setItem(row, 3, new QTableWidgetItem(stateText(m_mgr->stateOf(p.id))));
 
         // 第一列存插件目录，供后续操作使用
         m_table->item(row, 0)->setData(Qt::UserRole, p.dir);
         m_table->item(row, 0)->setData(Qt::UserRole + 1, false); // disabled flag
+        m_table->item(row, 0)->setData(Qt::UserRole + 2, p.builtin);
         row++;
     }
 
@@ -165,6 +219,7 @@ void PluginManagerPanel::refresh()
 
         m_table->item(row, 0)->setData(Qt::UserRole, base.absoluteFilePath(d.second));
         m_table->item(row, 0)->setData(Qt::UserRole + 1, true);
+        m_table->item(row, 0)->setData(Qt::UserRole + 2, false);
         row++;
     }
 
@@ -222,6 +277,13 @@ void PluginManagerPanel::onSelectionChanged()
     html += QStringLiteral("状态：%1<br/>").arg(disabled ? QStringLiteral("已禁用（目录名带 _disabled_ 前缀）")
                                                        : QStringLiteral("已启用"));
 
+    if (!disabled) {
+        const QString id = currentPluginId();
+        html += QStringLiteral("运行：%1<br/>").arg(stateText(m_mgr->stateOf(id)));
+        const qint64 pid = m_mgr->pidOf(id);
+        if (pid > 0) html += QStringLiteral("PID：%1<br/>").arg(pid);
+    }
+
     const QString manifest = dir + QStringLiteral("/plugin.json");
     if (QFileInfo::exists(manifest)) {
         QFile f(manifest);
@@ -242,7 +304,98 @@ void PluginManagerPanel::onSelectionChanged()
     }
 
     m_detail->setHtml(html);
+    reloadLog();
     updateButtons();
+}
+
+void PluginManagerPanel::onStart()
+{
+    const PluginInfo info = m_mgr->findById(currentPluginId());
+    if (!info.valid) return;
+
+    QString err;
+    if (!m_mgr->launch(info, &err)) {
+        QMessageBox::warning(this, QStringLiteral("无法启动插件"), err);
+        return;
+    }
+    // 启动是异步的：真正的结果由 pluginStateChanged 回填，
+    // 这里不能断言「已启动」，否则崩溃时用户会被误导。
+    updateButtons();
+}
+
+void PluginManagerPanel::onStop()
+{
+    const QString id = currentPluginId();
+    if (id.isEmpty()) return;
+    m_mgr->stop(id);
+    updateButtons();
+}
+
+void PluginManagerPanel::onRestart()
+{
+    const QString id = currentPluginId();
+    if (id.isEmpty()) return;
+
+    QString err;
+    if (!m_mgr->restart(id, &err)) {
+        QMessageBox::warning(this, QStringLiteral("无法重启插件"), err);
+        return;
+    }
+    updateButtons();
+}
+
+void PluginManagerPanel::onPluginStateChanged(const QString &id, xpr::PluginState state,
+                                              const QString &detail)
+{
+    Q_UNUSED(state);
+    Q_UNUSED(detail);
+
+    refreshStateColumn();
+
+    if (currentPluginId() == id) {
+        onSelectionChanged(); // 同时刷新详情、日志与按钮
+    }
+}
+
+void PluginManagerPanel::onPluginLogAppended(const QString &id, const QString &line, bool isError)
+{
+    if (!m_logView) return;
+    if (currentPluginId() != id) return;
+
+    const QString color = isError ? QStringLiteral("#c0392b") : QStringLiteral("#555555");
+    m_logView->append(QStringLiteral("<span style=\"color:%1;font-family:Consolas,monospace;\">%2</span>")
+                          .arg(color, line.toHtmlEscaped()));
+}
+
+void PluginManagerPanel::refreshStateColumn()
+{
+    for (int row = 0; row < m_table->rowCount(); ++row) {
+        QTableWidgetItem *item = m_table->item(row, 0);
+        QTableWidgetItem *statusItem = m_table->item(row, 3);
+        if (!item || !statusItem) continue;
+
+        if (item->data(Qt::UserRole + 1).toBool()) {
+            statusItem->setText(QStringLiteral("已禁用"));
+            continue;
+        }
+
+        const QString dir = item->data(Qt::UserRole).toString();
+        const QString id = QFileInfo(dir).fileName().remove(kDisabledPrefix, Qt::CaseInsensitive);
+        statusItem->setText(stateText(m_mgr->stateOf(id)));
+    }
+}
+
+void PluginManagerPanel::reloadLog()
+{
+    if (!m_logView) return;
+    m_logView->clear();
+
+    const QString id = currentPluginId();
+    if (id.isEmpty()) return;
+
+    for (const QString &line : m_mgr->logOf(id)) {
+        m_logView->append(line.toHtmlEscaped());
+    }
 }
 
 void PluginManagerPanel::updateButtons()
@@ -253,7 +406,11 @@ void PluginManagerPanel::updateButtons()
     const bool hasSel = (item != nullptr);
     const QString dir = hasSel ? item->data(Qt::UserRole).toString() : QString();
     const bool disabled = hasSel && item->data(Qt::UserRole + 1).toBool();
-    const bool builtin = dir.endsWith(QStringLiteral("ExPluginManager"), Qt::CaseInsensitive);
+    const bool builtin = hasSel && item->data(Qt::UserRole + 2).toBool();
+
+    const QString id = hasSel ? currentPluginId() : QString();
+    const bool runnable = hasSel && !disabled && !builtin;
+    const bool running = runnable && m_mgr->isRunning(id);
 
     m_toggleBtn->setEnabled(hasSel && !builtin);
     m_toggleBtn->setText(disabled ? QStringLiteral("启用") : QStringLiteral("禁用"));
@@ -262,6 +419,10 @@ void PluginManagerPanel::updateButtons()
     m_deleteBtn->setEnabled(hasSel && !builtin);
     m_openBtn->setEnabled(true);
     m_installBtn->setEnabled(true);
+
+    m_startBtn->setEnabled(runnable && !running);
+    m_stopBtn->setEnabled(runnable && running);
+    m_restartBtn->setEnabled(runnable);
 }
 
 void PluginManagerPanel::onToggle()

@@ -49,6 +49,7 @@ qt_add_executable(tychat WIN32 ${TYCHAT_COMMON_SOURCES})
 target_include_directories(tychat PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../shared"
 )
 
 target_link_libraries(tychat PRIVATE

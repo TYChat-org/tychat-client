@@ -8,6 +8,7 @@ class QTableWidget;
 class QTextBrowser;
 class QPushButton;
 class QLabel;
+class QTextEdit;
 
 namespace tychat {
 
@@ -41,10 +42,17 @@ private slots:
     void onDelete();
     void onOpenDir();
     void onInstall();
+    void onStart();
+    void onStop();
+    void onRestart();
+    void onPluginStateChanged(const QString &id, xpr::PluginState state, const QString &detail);
+    void onPluginLogAppended(const QString &id, const QString &line, bool isError);
 
 private:
     void buildUi();
     void updateButtons();
+    void refreshStateColumn();
+    void reloadLog();
     QString currentPluginDir() const;
     QString currentPluginId() const;
     bool isDisabled(const QString &dirName) const;
@@ -56,6 +64,7 @@ private:
     QTableWidget *m_table = nullptr;
     QTextBrowser *m_detail = nullptr;
     QLabel *m_hint = nullptr;
+    QTextEdit *m_logView = nullptr;
 
     QPushButton *m_refreshBtn = nullptr;
     QPushButton *m_toggleBtn = nullptr;
@@ -64,6 +73,11 @@ private:
     QPushButton *m_deleteBtn = nullptr;
     QPushButton *m_openBtn = nullptr;
     QPushButton *m_installBtn = nullptr;
+
+    // ---- 运行控制（M0.5）----
+    QPushButton *m_startBtn = nullptr;
+    QPushButton *m_stopBtn = nullptr;
+    QPushButton *m_restartBtn = nullptr;
 };
 
 } // namespace tychat
