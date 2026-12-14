@@ -13,6 +13,7 @@
 #include <functional>
 
 #include "xpr/Manifest.h"
+#include "xpr/Kernel.h"
 #include "xpr/PluginLog.h"
 #include "xpr/ProcessHost.h"
 #include "xpr/RpcChannel.h"
@@ -671,6 +672,93 @@ static void testPipelineInvokeEndToEnd()
     QFile::remove(scriptPath);
 }
 
+/**
+ * 端到端崩溃链路：启动 → 崩溃 → 退避重启 → 连续崩溃 → 熔断 → Failed。
+ *
+ * 用复制来的 cmd.exe 冒充"自杀插件"（exit 1），避免依赖 node：
+ * entry 必须位于插件目录内（ManifestValidator 的路径校验），所以复制一份。
+ */
+static void testCrashLoopCircuitBreaker()
+{
+    if (!canSpawnProcess()) return;
+
+    const QString cmdSrc = QStringLiteral("C:/Windows/System32/cmd.exe");
+    if (!QFileInfo::exists(cmdSrc)) {
+        std::printf("[rpc] 跳过崩溃链路测试（没有 cmd.exe）\n");
+        return;
+    }
+
+    const QString base = QDir(QCoreApplication::applicationDirPath())
+                             .absoluteFilePath(QStringLiteral("../../tmp/crash-test"));
+    QDir(base).removeRecursively();
+
+    const QString pluginDir = base + QStringLiteral("/ExPlugin/crasher");
+    QDir().mkpath(pluginDir);
+
+    if (!QFile::copy(cmdSrc, pluginDir + QStringLiteral("/cmd.exe"))) {
+        std::printf("[rpc] 跳过崩溃链路测试（复制 cmd.exe 失败）\n");
+        return;
+    }
+
+    QJsonObject runtime;
+    runtime.insert(QStringLiteral("type"), QStringLiteral("process"));
+    runtime.insert(QStringLiteral("entry"), QStringLiteral("cmd.exe"));
+    runtime.insert(QStringLiteral("args"), QJsonArray{QStringLiteral("/c"), QStringLiteral("exit 1")});
+    runtime.insert(QStringLiteral("stdio"), QStringLiteral("rpc"));
+    runtime.insert(QStringLiteral("readyTimeoutMs"), 3000);
+
+    QJsonObject restart;
+    restart.insert(QStringLiteral("maxAttempts"), 2); // 崩溃 3 次后熔断
+    restart.insert(QStringLiteral("windowMs"), 60000);
+    runtime.insert(QStringLiteral("restart"), restart);
+
+    QJsonObject manifest;
+    manifest.insert(QStringLiteral("apiVersion"), 1);
+    manifest.insert(QStringLiteral("id"), QStringLiteral("crasher"));
+    manifest.insert(QStringLiteral("name"), QStringLiteral("崩溃测试"));
+    manifest.insert(QStringLiteral("version"), QStringLiteral("1.0.0"));
+    manifest.insert(QStringLiteral("runtime"), runtime);
+
+    QFile mf(pluginDir + QStringLiteral("/plugin.json"));
+    if (!mf.open(QIODevice::WriteOnly)) {
+        std::printf("[rpc] 跳过崩溃链路测试（写清单失败）\n");
+        return;
+    }
+    mf.write(QJsonDocument(manifest).toJson());
+    mf.close();
+
+    xpr::Kernel kernel;
+    CHECK_EQ(kernel.scan(base), 1);
+
+    int crashes = 0;
+    QObject::connect(&kernel, &xpr::Kernel::pluginStateChanged,
+                     [&](const QString &id, xpr::PluginState state, const QString &) {
+                         if (id != QStringLiteral("crasher")) return;
+                         if (state == xpr::PluginState::Crashed) ++crashes;
+                     });
+
+    QString err;
+    CHECK(kernel.start(QStringLiteral("crasher"), &err));
+
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 20000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (kernel.stateOf(QStringLiteral("crasher")) == xpr::PluginState::Failed) break;
+    }
+
+    CHECK(kernel.stateOf(QStringLiteral("crasher")) == xpr::PluginState::Failed);
+    CHECK(crashes >= 3); // 重启两次后再崩一次才熔断
+
+    bool sawBreaker = false;
+    for (const QString &line : kernel.logLines(QStringLiteral("crasher"))) {
+        if (line.contains(QStringLiteral("熔断"))) sawBreaker = true;
+    }
+    CHECK(sawBreaker);
+
+    QDir(base).removeRecursively();
+}
+
 int runRpcTests()
 {
     printSpawnDiagnostics();
@@ -697,6 +785,7 @@ int runRpcTests()
     testPingpongEndToEnd();
     testSdkPluginEndToEnd();
     testPipelineInvokeEndToEnd();
+    testCrashLoopCircuitBreaker();
 
     std::printf("[rpc] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

@@ -208,7 +208,6 @@ MainWindow::MainWindow(QWidget *parent)
         xpr::HostCallbacks cb;
         cb.sendMessage = [this](const QString &conv, const QString &text, const QString &via,
                                 QString *error) -> QString {
-            Q_UNUSED(via); // via 由 Hub 落库记录，客户端侧只负责发送
             if (m_net->state() != NetClient::State::Ready) {
                 if (error) *error = QStringLiteral("连接未就绪");
                 return QString();
@@ -218,7 +217,9 @@ MainWindow::MainWindow(QWidget *parent)
                 if (error) *error = QStringLiteral("发送失败");
                 return QString();
             }
-            m_store->appendLocal(conv, id, text, m_net->userId());
+            // via 落在本地视图上，气泡会显示「由 XX 插件代发」；
+            // 跨端标记需要协议层与 Hub 配合（见 docs/plugin-api.md 的待办）
+            m_store->appendLocal(conv, id, text, m_net->userId(), QString(), via);
             return id;
         };
         cb.conversations = [this]() -> QJsonArray {

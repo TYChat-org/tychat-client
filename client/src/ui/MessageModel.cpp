@@ -53,13 +53,19 @@ int MessageModel::rowCount(const QModelIndex &parent) const
 QString MessageModel::metaText(const Message &m) const
 {
     const QString who = m.mine ? QStringLiteral("我") : m.sender;
-    if (m.ts <= 0) return who;
+
+    // 插件代发的消息必须显眼：内网聊天里"插件冒充同事说话"是安全问题，不是小功能
+    const QString via = m.via.isEmpty()
+                            ? QString()
+                            : QStringLiteral(" · 由 %1 插件代发").arg(m.via);
+
+    if (m.ts <= 0) return who + via;
 
     const QDateTime dt = QDateTime::fromMSecsSinceEpoch(m.ts);
     const QDate today = QDate::currentDate();
     const QString when = (dt.date() == today) ? dt.toString(QStringLiteral("HH:mm"))
                                               : dt.toString(QStringLiteral("MM-dd HH:mm"));
-    return QStringLiteral("%1 · %2").arg(who, when);
+    return QStringLiteral("%1 · %2%3").arg(who, when, via);
 }
 
 QVariant MessageModel::data(const QModelIndex &index, int role) const

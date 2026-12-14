@@ -74,13 +74,22 @@ static void testTrustInfoStates()
 static void testMemoryTrustStore()
 {
     xpr::MemoryTrustStore store;
-    CHECK(store.storedHash(QStringLiteral("p")).isEmpty());
+    CHECK(store.record(QStringLiteral("p")).hash.isEmpty());
 
-    store.setHash(QStringLiteral("p"), QStringLiteral("h"));
-    CHECK_EQ(store.storedHash(QStringLiteral("p")), QStringLiteral("h"));
+    xpr::TrustRecord rec;
+    rec.hash = QStringLiteral("h");
+    rec.grants = {QStringLiteral("chat.read"), QStringLiteral("notify")};
+    store.save(QStringLiteral("p"), rec);
+
+    const xpr::TrustRecord loaded = store.record(QStringLiteral("p"));
+    CHECK_EQ(loaded.hash, QStringLiteral("h"));
+    CHECK_EQ(loaded.grants.size(), 2);
+    CHECK(loaded.grants.contains(QStringLiteral("notify")));
+    CHECK(loaded.trustedFor(QStringLiteral("h")));
+    CHECK(!loaded.trustedFor(QStringLiteral("other")));
 
     store.clear(QStringLiteral("p"));
-    CHECK(store.storedHash(QStringLiteral("p")).isEmpty());
+    CHECK(store.record(QStringLiteral("p")).hash.isEmpty());
 }
 
 static void testSettingsTrustStore()
@@ -93,16 +102,23 @@ static void testSettingsTrustStore()
 
     {
         xpr::SettingsTrustStore store(ini);
-        store.setHash(QStringLiteral("plug"), QStringLiteral("abc123"));
-        CHECK_EQ(store.storedHash(QStringLiteral("plug")), QStringLiteral("abc123"));
+        xpr::TrustRecord rec;
+        rec.hash = QStringLiteral("abc123");
+        rec.grants = {QStringLiteral("chat.read")};
+        store.save(QStringLiteral("plug"), rec);
+        CHECK_EQ(store.record(QStringLiteral("plug")).hash, QStringLiteral("abc123"));
     }
 
-    // 重新打开确认落盘
+    // 重新打开确认落盘（含授权列表）
     {
         xpr::SettingsTrustStore store(ini);
-        CHECK_EQ(store.storedHash(QStringLiteral("plug")), QStringLiteral("abc123"));
+        const xpr::TrustRecord loaded = store.record(QStringLiteral("plug"));
+        CHECK_EQ(loaded.hash, QStringLiteral("abc123"));
+        CHECK(loaded.grants.contains(QStringLiteral("chat.read")));
+
         store.clear(QStringLiteral("plug"));
-        CHECK(store.storedHash(QStringLiteral("plug")).isEmpty());
+        CHECK(store.record(QStringLiteral("plug")).hash.isEmpty());
+        CHECK(store.record(QStringLiteral("plug")).grants.isEmpty());
     }
 
     QFile::remove(ini);

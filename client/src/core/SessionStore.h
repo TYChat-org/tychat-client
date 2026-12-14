@@ -36,6 +36,10 @@ struct Message
     QString sender;
     QString text;
     QString replyTo;
+
+    /** 代发标记：非空表示这条消息由该插件以用户身份发出（显示「由 XX 插件代发」） */
+    QString via;
+
     qint64 seq = 0;
     qint64 ts = 0;
     bool mine = false;
@@ -107,7 +111,8 @@ public:
 
     /** 本地乐观插入自己发的消息（Pending）；id 由 NetClient 生成以保证 ack 能对上 */
     Message appendLocal(const QString &channel, const QString &id, const QString &text,
-                        const QString &selfId, const QString &replyTo = QString());
+                        const QString &selfId, const QString &replyTo = QString(),
+                        const QString &via = QString());
 
     /** 收到 ack：把 pending 消息置为 Sent 并写入权威 seq */
     bool confirmMessage(const QString &clientId, qint64 seq);

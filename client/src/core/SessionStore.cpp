@@ -190,13 +190,15 @@ int SessionStore::appendBatch(const QString &channel, const QList<Envelope> &msg
 }
 
 Message SessionStore::appendLocal(const QString &channel, const QString &id, const QString &text,
-                                  const QString &selfId, const QString &replyTo)
+                                  const QString &selfId, const QString &replyTo,
+                                  const QString &via)
 {
     Message m;
     m.id = id.isEmpty() ? Envelope::newId() : id;
     m.sender = selfId;
     m.text = text;
     m.replyTo = replyTo;
+    m.via = via;
     m.ts = QDateTime::currentMSecsSinceEpoch();
     m.seq = 0;
     m.mine = true;

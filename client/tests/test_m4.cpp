@@ -14,6 +14,7 @@
 #include "xpr/Pipeline.h"
 #include "xpr/RpcChannel.h"
 #include "xpr/RpcDispatcher.h"
+#include "xpr/TrustStore.h"
 
 using namespace xpr;
 
@@ -212,18 +213,20 @@ static void testPipelineRejectsConcurrentRun()
 }
 
 // ---------------------------------------------------------------------------
-// 权限模式
+// 权限：声明 != 授权
 // ---------------------------------------------------------------------------
 
-static Manifest manifestWithMode(const QString &mode, const QStringList &permissions)
+static Manifest makeManifest(const QString &permissions, const QString &hash)
 {
     Manifest m;
     m.id = QStringLiteral("p");
     m.name = m.id;
     m.version = QStringLiteral("1.0.0");
     m.valid = true;
-    m.permissions = permissions;
-    m.permissionsMode = mode;
+    m.manifestHash = hash;
+    for (const QString &p : permissions.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        m.permissions.append(p.trimmed());
+    }
     return m;
 }
 
@@ -241,71 +244,126 @@ static QJsonObject dispatchOnce(RpcDispatcher &dispatcher, RpcChannel &channel,
     return QJsonDocument::fromJson(reply).object();
 }
 
-static void testPermissionAdvisoryAllows()
+static HostCallbacks countingCallbacks(int *convCalls)
 {
     HostCallbacks cb;
     cb.sendMessage = [](const QString &, const QString &, const QString &, QString *) -> QString {
         return QString();
     };
-    cb.conversations = []() { return QJsonArray(); };
-
-    RpcDispatcher dispatcher;
-    dispatcher.setCallbacks(cb);
-    RpcChannel channel;
-
-    QString noted;
-    QObject::connect(&dispatcher, &RpcDispatcher::permissionNoted,
-                     [&](const QString &, const QString &perm) { noted = perm; });
-
-    // 未声明 chat.read，但处于 advisory：应放行并记录
-    const Manifest m = manifestWithMode(QStringLiteral("advisory"), {});
-    const QJsonObject reply = dispatchOnce(dispatcher, channel, m,
-                                           QString::fromLatin1(methods::kConvList), QJsonObject());
-
-    CHECK(reply.value(QStringLiteral("result")).toObject().contains(
-        QStringLiteral("conversations")));
-    CHECK_EQ(noted, QString::fromLatin1(permissions::kChatRead));
+    cb.conversations = [convCalls]() {
+        if (convCalls) ++(*convCalls);
+        return QJsonArray();
+    };
+    return cb;
 }
 
-static void testPermissionStrictRejects()
+static void testPermissionDeniedWhenUntrusted()
 {
-    HostCallbacks cb;
-    cb.sendMessage = [](const QString &, const QString &, const QString &, QString *) -> QString {
-        return QString();
-    };
-    cb.conversations = []() { return QJsonArray(); };
-
+    int calls = 0;
     RpcDispatcher dispatcher;
-    dispatcher.setCallbacks(cb);
-    RpcChannel channel;
+    dispatcher.setCallbacks(countingCallbacks(&calls));
 
-    const Manifest m = manifestWithMode(QStringLiteral("strict"), {});
+    MemoryTrustStore store; // 空：从未信任
+    dispatcher.setTrustStore(&store);
+
+    RpcChannel channel;
+    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h1"));
+
     const QJsonObject reply = dispatchOnce(dispatcher, channel, m,
                                            QString::fromLatin1(methods::kConvList), QJsonObject());
 
     CHECK_EQ(reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
              int(errors::kPermissionDenied));
+    CHECK_EQ(calls, 0); // 拒绝发生在调用宿主之前
 }
 
-static void testPermissionStrictWithGrantAllows()
+static void testPermissionDeniedWithoutTrustStore()
 {
-    HostCallbacks cb;
-    cb.sendMessage = [](const QString &, const QString &, const QString &, QString *) -> QString {
-        return QString();
-    };
-    cb.conversations = []() { return QJsonArray(); };
+    int calls = 0;
+    RpcDispatcher dispatcher; // 故意不注入 TrustStore
+    dispatcher.setCallbacks(countingCallbacks(&calls));
 
-    RpcDispatcher dispatcher;
-    dispatcher.setCallbacks(cb);
     RpcChannel channel;
+    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h1"));
 
-    const Manifest m = manifestWithMode(QStringLiteral("strict"),
-                                        {QString::fromLatin1(permissions::kChatRead)});
+    const QJsonObject reply = dispatchOnce(dispatcher, channel, m,
+                                           QString::fromLatin1(methods::kConvList), QJsonObject());
+
+    CHECK_EQ(reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+             int(errors::kPermissionDenied));
+    CHECK_EQ(calls, 0);
+}
+
+static void testPermissionGrantedAfterTrust()
+{
+    int calls = 0;
+    RpcDispatcher dispatcher;
+    dispatcher.setCallbacks(countingCallbacks(&calls));
+
+    MemoryTrustStore store;
+    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h1"));
+    TrustRecord rec;
+    rec.hash = m.manifestHash;
+    rec.grants = m.permissions;
+    store.save(m.id, rec);
+    dispatcher.setTrustStore(&store);
+
+    RpcChannel channel;
     const QJsonObject reply = dispatchOnce(dispatcher, channel, m,
                                            QString::fromLatin1(methods::kConvList), QJsonObject());
 
     CHECK(reply.value(QStringLiteral("result")).toObject().contains(
         QStringLiteral("conversations")));
+    CHECK_EQ(calls, 1);
+}
+
+static void testPermissionDeniedWhenManifestChanged()
+{
+    int calls = 0;
+    RpcDispatcher dispatcher;
+    dispatcher.setCallbacks(countingCallbacks(&calls));
+
+    MemoryTrustStore store;
+    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h-new"));
+
+    // 用户信任的是旧清单
+    TrustRecord rec;
+    rec.hash = QStringLiteral("h-old");
+    rec.grants = m.permissions;
+    store.save(m.id, rec);
+    dispatcher.setTrustStore(&store);
+
+    RpcChannel channel;
+    const QJsonObject reply = dispatchOnce(dispatcher, channel, m,
+                                           QString::fromLatin1(methods::kConvList), QJsonObject());
+
+    CHECK_EQ(reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+             int(errors::kPermissionDenied));
+    CHECK_EQ(calls, 0);
+}
+
+static void testPermissionDeniedWhenNotGranted()
+{
+    int calls = 0;
+    RpcDispatcher dispatcher;
+    dispatcher.setCallbacks(countingCallbacks(&calls));
+
+    MemoryTrustStore store;
+    // 清单声明了 chat.read，但用户只授予了别的权限
+    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h1"));
+    TrustRecord rec;
+    rec.hash = m.manifestHash;
+    rec.grants = QStringList{QStringLiteral("notify")};
+    store.save(m.id, rec);
+    dispatcher.setTrustStore(&store);
+
+    RpcChannel channel;
+    const QJsonObject reply = dispatchOnce(dispatcher, channel, m,
+                                           QString::fromLatin1(methods::kConvList), QJsonObject());
+
+    CHECK_EQ(reply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+             int(errors::kPermissionDenied));
+    CHECK_EQ(calls, 0);
 }
 
 int runM4Tests()
@@ -317,9 +375,11 @@ int runM4Tests()
     testPipelineTimeoutPasses();
     testPipelineRejectsConcurrentRun();
 
-    testPermissionAdvisoryAllows();
-    testPermissionStrictRejects();
-    testPermissionStrictWithGrantAllows();
+    testPermissionDeniedWhenUntrusted();
+    testPermissionDeniedWithoutTrustStore();
+    testPermissionGrantedAfterTrust();
+    testPermissionDeniedWhenManifestChanged();
+    testPermissionDeniedWhenNotGranted();
 
     std::printf("[m4] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

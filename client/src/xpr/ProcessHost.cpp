@@ -10,6 +10,25 @@
 
 namespace xpr {
 
+namespace {
+
+/**
+ * 检测路径是否含非 ASCII 字符。
+ *
+ * 中文路径下部分运行时会拒绝写入（实测 node 在中文目录写 %APPDATA% 会 EPERM），
+ * 内核无法替插件解决，但至少要在日志里给个明确线索，而不是让用户对着
+ * 「插件没反应」猜半天。
+ */
+bool hasNonAscii(const QString &text)
+{
+    for (const QChar &c : text) {
+        if (c.unicode() > 0x7F) return true;
+    }
+    return false;
+}
+
+} // namespace
+
 ProcessHost::ProcessHost(const Manifest &manifest, PluginLog *log, QObject *parent)
     : QObject(parent)
     , m_manifest(manifest)
@@ -92,6 +111,16 @@ bool ProcessHost::start(QString *error)
     }
 
     setState(PluginState::Starting, QStringLiteral("已提交启动请求"));
+
+    if (hasNonAscii(m_manifest.dir)) {
+        m_log->append(m_manifest.id,
+                      QStringLiteral("[警告] 插件目录含非 ASCII 字符：%1\n"
+                                     "        部分运行时（如 node）在该路径下写入会失败，"
+                                     "若插件异常请优先排查此项")
+                          .arg(QDir::toNativeSeparators(m_manifest.dir)),
+                      true);
+    }
+
     m_proc->start();
 
     if (!m_proc->waitForStarted(3000)) {

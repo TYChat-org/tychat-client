@@ -13,6 +13,7 @@
 #include "xpr/Manifest.h"
 #include "xpr/RpcChannel.h"
 #include "xpr/RpcDispatcher.h"
+#include "xpr/TrustStore.h"
 
 using namespace xpr;
 
@@ -174,6 +175,15 @@ HostCallbacks FakeHost::callbacks()
 static QJsonObject dispatch(RpcDispatcher &disp, RpcChannel &ch, const Manifest &manifest,
                             const QString &method, const QJsonObject &params)
 {
+    // 测试默认：用户已信任当前清单，并授予清单声明的全部权限。
+    // 需要验证「未授权」路径的用例，应传入空 permissions 的 manifest。
+    static MemoryTrustStore store;
+    disp.setTrustStore(&store);
+    TrustRecord rec;
+    rec.hash = manifest.manifestHash;
+    rec.grants = manifest.permissions;
+    store.save(manifest.id, rec);
+
     QByteArray reply;
     const auto conn = QObject::connect(&ch, &RpcChannel::sendLine,
                                        [&reply](const QByteArray &line) { reply = line; });
@@ -192,6 +202,7 @@ static Manifest manifestWith(const QString &id, const QStringList &permissions)
     m.version = QStringLiteral("1.0.0");
     m.valid = true;
     m.permissions = permissions;
+    m.manifestHash = QStringLiteral("test-hash");
     return m;
 }
 
@@ -226,7 +237,9 @@ static void testRpcMissingParams()
     disp.setCallbacks(host.callbacks());
     RpcChannel ch;
 
-    const Manifest m = manifestWith(QStringLiteral("p"), {});
+    // 声明了权限才能走到参数校验
+    const Manifest m = manifestWith(QStringLiteral("p"),
+                                    {QString::fromLatin1(permissions::kChatSendAsUser)});
     const QJsonObject reply = dispatch(disp, ch, m, QString::fromLatin1(methods::kChatSendAsUser),
                                        QJsonObject());
 
