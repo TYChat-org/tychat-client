@@ -444,6 +444,20 @@ int main()
         port = 8418;
     }
 
+    // 数据库目录必须存在，否则 SQLite 只会甩一句 "unable to open database file"
+    const std::wstring dbWide = widen(dbPath);
+    const size_t dbSlash = dbWide.find_last_of(L"\\/");
+    if (dbSlash != std::wstring::npos && dbSlash > 0) {
+        const std::wstring dbDir = dbWide.substr(0, dbSlash);
+        const int rc = SHCreateDirectoryExW(nullptr, dbDir.c_str(), nullptr);
+        if (rc != ERROR_SUCCESS && rc != ERROR_ALREADY_EXISTS) {
+            outLine();
+            outLine("  [警告] 无法创建数据库目录：");
+            outLine("         " + narrow(dbDir) + "（错误码 " + std::to_string(rc) + "）");
+            outLine("         服务端可能起不来，建议换一个可写路径。");
+        }
+    }
+
     // 记住本次配置，下次启动可以一键复用
     HubConfig cfg;
     cfg.name = name;
