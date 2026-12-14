@@ -725,7 +725,10 @@ void MainWindow::showPluginStatus(const PluginInfo &plugin)
                 const QJsonObject obj = doc.object();
                 if (!obj.isEmpty()) {
                     lines << QString();
-                    lines << QStringLiteral("运行状态：");
+                    // 进程没在跑时，文件里是上次的残留记录，标清楚免得误会
+                    lines << (m_plugins->isRunning(plugin.id)
+                                  ? QStringLiteral("运行状态：")
+                                  : QStringLiteral("上次运行状态（当前未运行）："));
                     for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
                         lines << QStringLiteral("  %1：%2")
                                      .arg(it.key(), it.value().toVariant().toString());
