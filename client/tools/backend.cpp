@@ -178,6 +178,59 @@ bool fileExists(const std::wstring &p)
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/** 路径是否全部为 ASCII 字符 */
+bool isAsciiPath(const std::wstring &s)
+{
+    for (wchar_t c : s) {
+        if (c > 0x7f) return false;
+    }
+    return true;
+}
+
+// 定义在后面的「文件读写」段
+bool ensureDir(const std::wstring &dir);
+
+/**
+ * 选一个可用的 node 运行时路径。
+ *
+ * 实测：同一个 node.exe，放在含中文的目录下运行时，写 %APPDATA% 会返回
+ * EPERM；放到纯 ASCII 目录（如 %TEMP%）就正常。安装目录通常是
+ * C:\Program Files\TYChat（ASCII），但项目目录 / 便携目录可能含中文，
+ * 这时把 node.exe 复制到 %TEMP%\TYChat-node 再执行。
+ */
+std::wstring resolveNodeRuntime(const std::wstring &srcNode)
+{
+    if (isAsciiPath(srcNode)) return srcNode;
+
+    wchar_t tmpBuf[MAX_PATH] = {0};
+    if (GetTempPathW(MAX_PATH, tmpBuf) == 0) return srcNode;
+
+    const std::wstring dir = std::wstring(tmpBuf) + L"TYChat-node";
+    if (!isAsciiPath(dir)) return srcNode; // 临时目录也含中文，只能原样用
+
+    ensureDir(dir);
+    const std::wstring dst = dir + L"\\node.exe";
+
+    WIN32_FILE_ATTRIBUTE_DATA srcAttr{};
+    WIN32_FILE_ATTRIBUTE_DATA dstAttr{};
+    if (GetFileAttributesExW(srcNode.c_str(), GetFileExInfoStandard, &srcAttr) &&
+        GetFileAttributesExW(dst.c_str(), GetFileExInfoStandard, &dstAttr) &&
+        srcAttr.nFileSizeHigh == dstAttr.nFileSizeHigh &&
+        srcAttr.nFileSizeLow == dstAttr.nFileSizeLow) {
+        return dst; // 之前复制过且大小一致，直接复用
+    }
+
+    if (!CopyFileW(srcNode.c_str(), dst.c_str(), FALSE)) {
+        outLine("  [提示] 无法把运行时复制到临时目录（错误码 " +
+                std::to_string(int(GetLastError())) + "），继续使用原路径。");
+        outLine("         如果随后出现数据库写入失败，请把程序装到纯英文路径，");
+        outLine("         例如 C:\\Program Files\\TYChat。");
+        outLine();
+        return srcNode;
+    }
+    return dst;
+}
+
 /** 命令行参数加引号 */
 std::wstring quote(const std::wstring &s)
 {
@@ -361,7 +414,7 @@ int main()
     size_t slash = exeFull.find_last_of(L"\\/");
     g_exeDir = (slash == std::wstring::npos) ? std::wstring(L".") : exeFull.substr(0, slash);
 
-    const std::wstring nodeExe = g_exeDir + L"\\node\\node.exe";
+    const std::wstring nodeSrc = g_exeDir + L"\\node\\node.exe";
     const std::wstring hubJs = g_exeDir + L"\\server\\hub.js";
 
     outLine();
@@ -372,13 +425,21 @@ int main()
     outLine("  下面几项直接回车就用方括号里的默认值。");
     outLine();
 
-    if (!fileExists(nodeExe)) {
+    if (!fileExists(nodeSrc)) {
         outLine("  [错误] 找不到内置运行时：");
-        outLine("         " + narrow(nodeExe));
+        outLine("         " + narrow(nodeSrc));
         outLine("  请确认安装目录完整（node\\node.exe 存在）。");
         outLine();
         system("pause");
         return 1;
+    }
+
+    // 含中文的路径下 node 写 %APPDATA% 会失败，必要时改用临时 ASCII 运行时
+    const std::wstring nodeExe = resolveNodeRuntime(nodeSrc);
+    if (nodeExe != nodeSrc) {
+        outLine("  [提示] 安装路径含非英文字符，已启用临时运行时：");
+        outLine("         " + narrow(nodeExe));
+        outLine();
     }
     if (!fileExists(hubJs)) {
         outLine("  [错误] 找不到服务端脚本：");
