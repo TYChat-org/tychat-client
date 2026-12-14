@@ -16,6 +16,7 @@
 #include "xpr/TrustStore.h"
 
 class QThreadPool;
+class QTimer;
 
 namespace xpr {
 
@@ -214,6 +215,9 @@ private:
     void onRpcCallFinished(const QString &pluginId, int callId, const QJsonValue &result,
                            int code, const QString &message);
 
+    /** 对已握手的插件发存活检查（host.ping） */
+    void pingReadyPlugins();
+
     /** 枚举 ExPlugin 下的候选插件目录（主线程，只做目录列举） */
     static QList<QString> enumeratePluginDirs(const QString &appDir);
 
@@ -238,8 +242,9 @@ private:
 
     // ---- 消息管道（M4）----
     Pipeline *m_pipeline = nullptr;
-    /** key = pluginId + "#" + callId */
-    QHash<QString, std::function<void(const QJsonObject &)>> m_pipelineCalls;
+    /** key = pluginId + "#" + callId；ok 表示插件是否正常回包 */
+    QHash<QString, std::function<void(bool, const QJsonObject &)>> m_calls;
+    QTimer *m_pingTimer = nullptr;
 
     // ---- 信任（M4.5）----
     TrustStore *m_trust = nullptr;        // 当前使用的存储（可能是注入的）

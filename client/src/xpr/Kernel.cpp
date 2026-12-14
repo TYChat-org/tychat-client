@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QThread>
 #include <QThreadPool>
+#include <QTimer>
 
 #include <algorithm>
 #include <functional>
@@ -32,6 +33,12 @@ namespace {
 
 /** 单个插件响应管道的上限：跨进程往返给到 80 ms，超出按 pass 放行 */
 constexpr int kPipelinePluginTimeoutMs = 80;
+
+/** host.ping 的存活判定窗口 */
+constexpr int kPingTimeoutMs = 2000;
+
+/** 存活检查间隔 */
+constexpr int kPingIntervalMs = 30000;
 
 /**
  * 后台任务：校验单个插件目录。
@@ -111,6 +118,12 @@ Kernel::Kernel(QObject *parent)
     // ---- 信任存储（M4.5）----
     m_ownedTrust = new SettingsTrustStore();
     m_trust = m_ownedTrust;
+
+    // ---- 存活检查（M5）----
+    m_pingTimer = new QTimer(this);
+    m_pingTimer->setInterval(kPingIntervalMs);
+    connect(m_pingTimer, &QTimer::timeout, this, &Kernel::pingReadyPlugins);
+    m_pingTimer->start();
     connect(m_dispatcher, &RpcDispatcher::stopRequested, this, [this](const QString &id) {
         m_log->append(id, QStringLiteral("[内核] 插件请求停止自己"));
         stop(id);
@@ -671,32 +684,51 @@ void Kernel::invokePipelinePlugin(const QString &pluginId, Pipeline::Stage stage
     params.insert(QStringLiteral("stage"), Pipeline::stageName(stage));
     params.insert(QStringLiteral("message"), message);
 
-    const QString key = pluginId + QLatin1Char('#')
-                        + QString::number(host->channel()->call(
-                              QString::fromLatin1(methods::kHostPipelineInvoke), params,
-                              kPipelinePluginTimeoutMs));
-    m_pipelineCalls.insert(key, std::move(callback));
+    const int callId = host->channel()->call(QString::fromLatin1(methods::kHostPipelineInvoke),
+                                             params, kPipelinePluginTimeoutMs);
+    const QString key = pluginId + QLatin1Char('#') + QString::number(callId);
+    m_calls.insert(key, [callback](bool ok, const QJsonObject &result) {
+        if (callback) callback(ok ? result : QJsonObject());
+    });
+}
+
+void Kernel::pingReadyPlugins()
+{
+    for (auto it = m_hosts.constBegin(); it != m_hosts.constEnd(); ++it) {
+        ProcessHost *host = it.value();
+        if (!host || !host->channel()) continue;
+        if (host->state() != PluginState::Ready) continue;
+
+        const QString pluginId = it.key();
+        const int callId = host->channel()->call(QString::fromLatin1(methods::kHostPing),
+                                                 QJsonObject(), kPingTimeoutMs);
+        const QString key = pluginId + QLatin1Char('#') + QString::number(callId);
+
+        m_calls.insert(key, [this, pluginId](bool ok, const QJsonObject &) {
+            if (ok) return;
+            m_log->append(pluginId,
+                          QStringLiteral("[内核] host.ping 无响应，插件可能已失联"), true);
+        });
+    }
 }
 
 void Kernel::onRpcCallFinished(const QString &pluginId, int callId, const QJsonValue &result,
                                int code, const QString &message)
 {
     const QString key = pluginId + QLatin1Char('#') + QString::number(callId);
-    const auto it = m_pipelineCalls.find(key);
-    if (it == m_pipelineCalls.end()) return;
+    const auto it = m_calls.find(key);
+    if (it == m_calls.end()) return;
 
     auto callback = it.value();
-    m_pipelineCalls.erase(it);
+    m_calls.erase(it);
 
-    if (code != 0) {
-        // 超时 / 错误：按 pass 放行，不因为一个插件卡住整条消息
+    const bool ok = (code == 0);
+    if (!ok) {
         m_log->append(pluginId,
-                      QStringLiteral("[管道] 请求失败（%1），按 pass 放行").arg(message), true);
-        callback(QJsonObject());
-        return;
+                      QStringLiteral("[内核] 请求失败（%1），按 pass 放行").arg(message), true);
     }
 
-    callback(result.toObject());
+    callback(ok, ok ? result.toObject() : QJsonObject());
 }
 
 void Kernel::deliverEvent(const QString &pluginId, const QString &topic, const QJsonObject &payload)
