@@ -193,6 +193,9 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
         m.menuTitle = trimmedString(ui, QStringLiteral("menuTitle"));
         if (m.menuTitle.size() > 32) m.menuTitle = m.menuTitle.left(32);
 
+        // 运行状态文件：主程序「运行状态」动作读取并展示
+        m.statusFile = trimmedString(ui, QStringLiteral("statusFile"));
+
         if (m.panels.isEmpty()) {
             const QJsonValue panelVal = ui.value(QStringLiteral("panel"));
             if (panelVal.isObject()) parsePanel(panelVal.toObject(), m.id, &m.panels);

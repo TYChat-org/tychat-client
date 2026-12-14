@@ -38,10 +38,11 @@ struct PluginMenuItem
  */
 struct PluginPanel
 {
+    QString id;        // 面板 id（来自清单 contributes.panels[].id）
     QString title;
     QString file;      // 相对插件目录的 html 文件（type=html 时）
     QString absPath;   // 解析后的绝对路径
-    QString type = QStringLiteral("html");  // html / plugin-manager
+    QString type = QStringLiteral("html");  // 渲染器名：html / kv / builtin.manager
     bool valid = false;
 };
 
@@ -71,6 +72,14 @@ struct PluginInfo
      * 顶级菜单（如 "服务端"）。空字符串表示沿用旧行为。
      */
     QString menuTitle;
+
+    /**
+     * 状态文件（已展开变量的绝对路径）。
+     *
+     * 插件运行时写入 JSON 状态（端口、邀请码、pid…），主程序「运行状态」动作
+     * 读取它并展示。空字符串表示插件不提供。
+     */
+    QString statusFile;
 
     QList<PluginMenuItem> menuItems;
     PluginPanel panel;
@@ -155,6 +164,9 @@ public:
     /** 发布事件；只有订阅了该主题且已握手的插件会收到 */
     void publish(const QString &topic, const QJsonObject &payload);
 
+    /** 插件通过 ui.panel.update 推送的面板数据（key: 插件 id + 面板 id） */
+    QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
+
 signals:
     void scanned(int validCount);
 
@@ -165,6 +177,9 @@ signals:
     /** 插件实例状态变化（Starting / Ready / Legacy / Crashed / Failed …） */
     void pluginStateChanged(const QString &id, xpr::PluginState state, const QString &detail);
     void pluginLogAppended(const QString &id, const QString &line, bool isError);
+
+    /** 插件推送了面板数据（kv 渲染器据此刷新） */
+    void pluginPanelUpdated(const QString &pluginId, const QJsonObject &payload);
 
 private:
     /** 把内核的清单重新投影到 v1 视图 */

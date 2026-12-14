@@ -100,6 +100,7 @@ static QJsonObject hubManifest(const QString &menuTitle)
     QJsonObject ui;
     if (!menuTitle.isEmpty()) ui.insert(QStringLiteral("menuTitle"), menuTitle);
     ui.insert(QStringLiteral("menu"), menu);
+    ui.insert(QStringLiteral("statusFile"), QStringLiteral("%APPDATA%\\TYChat\\hub.state"));
     o.insert(QStringLiteral("ui"), ui);
     return o;
 }
@@ -167,6 +168,20 @@ static void testNoMenuTitleKeepsLegacy()
     CHECK_EQ(p.menuItems.size(), 8);
 }
 
+static void testStatusFile()
+{
+    const QString root = makeRoot(QStringLiteral("statusfile"));
+    writePlugin(root, QStringLiteral("hub"), hubManifest(QStringLiteral("服务端")));
+
+    PluginManager mgr;
+    mgr.scan(root);
+    const PluginInfo p = mgr.findById(QStringLiteral("hub"));
+
+    // 清单里写的是 %APPDATA%\TYChat\hub.state，投影时应已展开成绝对路径
+    CHECK(!p.statusFile.isEmpty());
+    CHECK(!p.statusFile.contains(QLatin1Char('%')));
+}
+
 static void testMenuTitleTruncated()
 {
     const QString root = makeRoot(QStringLiteral("longtitle"));
@@ -187,6 +202,7 @@ int runPluginMenuTests()
     testOpenWithPluginDirVar();
     testNoMenuTitleKeepsLegacy();
     testMenuTitleTruncated();
+    testStatusFile();
 
     std::printf("[pluginmenu] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

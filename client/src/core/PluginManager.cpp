@@ -27,6 +27,7 @@ PluginInfo projectToLegacy(const xpr::Manifest &m)
     info.builtin = (m.runtimeType == xpr::RuntimeType::InProcess);
     info.entry = m.isProcess() ? m.entry : QString();
     info.menuTitle = m.menuTitle;
+    info.statusFile = m.statusFile.isEmpty() ? QString() : xpr::Kernel::expandPath(m.statusFile);
 
     for (const xpr::MenuContribution &c : m.menus) {
         PluginMenuItem item;
@@ -38,14 +39,13 @@ PluginInfo projectToLegacy(const xpr::Manifest &m)
 
     if (!m.panels.isEmpty()) {
         const xpr::PanelContribution &p = m.panels.first();
+        info.panel.id = p.id;
         info.panel.title = p.title;
         info.panel.file = p.file;
         info.panel.absPath = p.absPath;
         info.panel.valid = p.valid;
-        // v2 的 builtin.manager 还原成 v1 UI 代码认识的 plugin-manager
-        info.panel.type = (p.renderer == QLatin1String("builtin.manager"))
-                              ? QStringLiteral("plugin-manager")
-                              : p.renderer;
+        // M3：直接暴露渲染器名，由 PanelRendererRegistry 查表；内核不再认识具体类型
+        info.panel.type = p.renderer;
     }
 
     return info;
@@ -65,6 +65,10 @@ PluginManager::PluginManager(QObject *parent)
     connect(m_kernel, &xpr::Kernel::pluginLogAppended, this,
             [this](const QString &id, const QString &line, bool isError) {
                 emit pluginLogAppended(id, line, isError);
+            });
+    connect(m_kernel, &xpr::Kernel::panelUpdated, this,
+            [this](const QString &pluginId, const QJsonObject &payload) {
+                emit pluginPanelUpdated(pluginId, payload);
             });
 
     // 异步扫描：内核对账完成后再投影视图，避免上层读到半成品
@@ -187,6 +191,11 @@ void PluginManager::setHostCallbacks(const xpr::HostCallbacks &callbacks)
 void PluginManager::publish(const QString &topic, const QJsonObject &payload)
 {
     m_kernel->publish(topic, payload);
+}
+
+QJsonObject PluginManager::panelData(const QString &pluginId, const QString &panelId) const
+{
+    return m_kernel->panelData(pluginId, panelId);
 }
 
 } // namespace tychat

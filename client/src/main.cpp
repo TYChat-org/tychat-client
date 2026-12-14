@@ -26,8 +26,13 @@ int main(int argc, char *argv[])
             std::fprintf(stderr, "MENU %s\n", qPrintable(a->text()));
             if (QMenu *m = a->menu()) {
                 for (QAction *sub : m->actions()) {
-                    std::fprintf(stderr, "  %s%s\n", sub->isSeparator() ? "---" : "",
-                                 sub->isSeparator() ? "" : qPrintable(sub->text()));
+                    if (sub->isSeparator()) {
+                        std::fprintf(stderr, "  ---\n");
+                    } else {
+                        std::fprintf(stderr, "  %s%s\n",
+                                     sub->isEnabled() ? "" : "[禁用] ",
+                                     qPrintable(sub->text()));
+                    }
                 }
             }
         }

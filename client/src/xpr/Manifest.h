@@ -114,6 +114,13 @@ struct Manifest
      * 以该字符串命名的顶级菜单（例："服务端"）。为空表示沿用 v1 行为。
      */
     QString menuTitle;
+    /**
+     * 状态文件（可选，可用 %APPDATA% 等变量）。
+     *
+     * 插件运行时把当前状态写成 JSON（端口、邀请码、pid 等），主程序「运行状态」
+     * 动作会读它并展示，插件不必实现任何 UI 代码。
+     */
+    QString statusFile;
     QStringList capabilities;
     QStringList permissions;
     QStringList subscriptions;

@@ -483,6 +483,23 @@ maxLinesPerPlugin=2000
 
 ### M3 · 槽位与渲染器
 
+> 状态：**已完成（2026-12-14）**。
+>
+> - `ui/PanelRendererRegistry`：`panel.type → 工厂函数 → QWidget` 查表。
+> - 删除了 `MainWindow::setupPluginPanels` 里的 `if (panel.type == "plugin-manager")` 硬编码分支；
+>   面板管理自身也变成注册表里的一项 `builtin.manager`（自举）。
+> - 未注册的渲染器不再被静默跳过，而是在标签页显示「未知渲染器：xxx / 插件：yyy」——
+>   这正是自举可验证的证据：注释掉注册，面板立刻变成占位提示。
+> - 三种渲染器：`html`（QTextBrowser，无 JS）、`kv`（主程序表格，最安全）、`builtin.manager`（内置面板）。
+> - `KvPanelWidget`：插件交 `{label,value,level}` 行，主程序渲染成表格；`level` 决定颜色。
+> - `ui.panel.update` 真正生效：内核按 `pluginId/panelId` 存下 payload，kv 面板订阅
+>   `pluginPanelUpdated` 实时刷新，打开面板时从**内核缓存**读初始数据。
+> - **未做**：`host.panel.pull`（面板首次可见时向插件主动要数据）。目前插件只能在 Ready 后自己推，
+>   与文档里「禁止 Ready 阶段主动推」存在张力，留到 M3.5 补齐。
+> - `PluginPanel` 增加 `id` 字段，渲染器工厂拿到完整 `PluginInfo` 上下文。
+>
+> 测试：`[m3] 12 项`（未注册返回空、工厂派发、空工厂被拒、kv 行渲染与清空）。
+
 - `PanelRendererRegistry`：删除 `MainWindow.cpp:430` 的 `if (panel.type == "plugin-manager")`，改为查表。
 - `PluginManagerPanel` 自举：以 `panelId = "ExPluginManager.panel"`, `renderer = "builtin.manager"` 注册。
 - 槽位 `menu.services` 打通：菜单项由贡献生成，含 `plugin.start` / `plugin.stop` 内置动作。

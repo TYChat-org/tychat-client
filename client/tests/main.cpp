@@ -12,6 +12,7 @@ int runPluginTests();
 int runPluginMenuTests();
 int runRpcTests();
 int runM2Tests();
+int runM3Tests();
 int runFileClientTests();
 int runRenderTests();
 
@@ -35,6 +36,7 @@ int main(int argc, char **argv)
     failures += runPluginMenuTests();
     failures += runRpcTests();
     failures += runM2Tests();
+    failures += runM3Tests();
     failures += runFileClientTests();
     failures += runRenderTests();
 

@@ -115,6 +115,9 @@ public:
 
     EventBus *eventBus() const { return m_bus; }
 
+    /** 插件通过 ui.panel.update 推送的面板数据；无数据时返回空对象 */
+    QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
+
     PluginLog *log() const { return m_log; }
 
     static QString pluginDirOf(const QString &appDir);
@@ -165,6 +168,9 @@ private:
     /** 把总线事件编码成 host.event 写入插件通道 */
     void deliverEvent(const QString &pluginId, const QString &topic, const QJsonObject &payload);
 
+    /** ui.panel.update 落地：存数据 + 转发信号 */
+    void onPanelUpdated(const QString &pluginId, const QJsonObject &payload);
+
     /** 枚举 ExPlugin 下的候选插件目录（主线程，只做目录列举） */
     static QList<QString> enumeratePluginDirs(const QString &appDir);
 
@@ -183,6 +189,9 @@ private:
     EventBus *m_bus = nullptr;
     RpcDispatcher *m_dispatcher = nullptr;
     HostCallbacks m_callbacks;
+
+    /** key = pluginId + "/" + panelId */
+    QHash<QString, QJsonObject> m_panelData;
 
     // ---- 异步扫描状态 ----
     QThreadPool *m_pool = nullptr;

@@ -91,10 +91,7 @@ Kernel::Kernel(QObject *parent)
 
     m_dispatcher = new RpcDispatcher(this);
     m_dispatcher->setLog(m_log);
-    connect(m_dispatcher, &RpcDispatcher::panelUpdated, this,
-            [this](const QString &id, const QJsonObject &payload) {
-                emit panelUpdated(id, payload);
-            });
+    connect(m_dispatcher, &RpcDispatcher::panelUpdated, this, &Kernel::onPanelUpdated);
     connect(m_dispatcher, &RpcDispatcher::stopRequested, this, [this](const QString &id) {
         m_log->append(id, QStringLiteral("[内核] 插件请求停止自己"));
         stop(id);
@@ -532,6 +529,20 @@ void Kernel::onHandshake(const QString &id, const QJsonObject &hello)
 
     m_log->append(id, QStringLiteral("[内核] 握手完成，已订阅 %1 个主题")
                           .arg(m->subscriptions.size()));
+}
+
+void Kernel::onPanelUpdated(const QString &pluginId, const QJsonObject &payload)
+{
+    const QString panelId = payload.value(QStringLiteral("panelId")).toString();
+    if (!panelId.isEmpty()) {
+        m_panelData.insert(pluginId + QLatin1Char('/') + panelId, payload);
+    }
+    emit panelUpdated(pluginId, payload);
+}
+
+QJsonObject Kernel::panelData(const QString &pluginId, const QString &panelId) const
+{
+    return m_panelData.value(pluginId + QLatin1Char('/') + panelId);
 }
 
 void Kernel::deliverEvent(const QString &pluginId, const QString &topic, const QJsonObject &payload)

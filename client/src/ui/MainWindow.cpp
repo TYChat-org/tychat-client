@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QDesktopServices>
 #include <QDir>
@@ -40,6 +41,8 @@
 #include "ui/MessageModel.h"
 #include "ui/PluginManagerPanel.h"
 #include "ui/Theme.h"
+#include "ui/KvPanelWidget.h"
+#include "ui/PanelRendererRegistry.h"
 #include "xpr/HostCallbacks.h"
 
 namespace tychat {
@@ -251,6 +254,34 @@ MainWindow::MainWindow(QWidget *parent)
         m_plugins->setHostCallbacks(cb);
     }
 
+    // ---- 面板渲染器注册表（M3）----
+    // 内核不再认识具体面板形态：清单里的 renderer 名 → 这里查表 → QWidget。
+    // 未注册的名字会在标签页里显示「未知渲染器」，而不是被静默跳过。
+    m_renderers = new PanelRendererRegistry();
+    m_renderers->registerFactory(QStringLiteral("html"),
+                                 [](const PluginInfo &, const PluginPanel &panel,
+                                    QWidget *parent) -> QWidget * {
+                                     QFile f(panel.absPath);
+                                     if (!f.open(QIODevice::ReadOnly)) return nullptr;
+                                     const QByteArray html = f.read(512 * 1024);
+                                     f.close();
+
+                                     auto *view = new QTextBrowser(parent);
+                                     view->setOpenExternalLinks(true);
+                                     view->setHtml(QString::fromUtf8(html));
+                                     return view;
+                                 });
+    m_renderers->registerFactory(QStringLiteral("builtin.manager"),
+                                 [this](const PluginInfo &, const PluginPanel &,
+                                        QWidget *parent) -> QWidget * {
+                                     return new PluginManagerPanel(m_plugins, parent);
+                                 });
+    m_renderers->registerFactory(QStringLiteral("kv"),
+                                 [this](const PluginInfo &plugin, const PluginPanel &panel,
+                                        QWidget *parent) -> QWidget * {
+                                     return new KvPanelWidget(plugin.id, panel.id, m_plugins, parent);
+                                 });
+
     buildUi();
     wireSignals();
     setupTray();
@@ -262,6 +293,9 @@ MainWindow::MainWindow(QWidget *parent)
             [this](const QString &id, xpr::PluginState state, const QString &detail) {
                 const PluginInfo info = m_plugins->findById(id);
                 const QString name = info.name.isEmpty() ? id : info.name;
+
+                // 菜单项的启用状态跟着运行态走（启动/停止/重启互斥置灰）
+                if (info.valid) refreshPluginMenu();
 
                 switch (state) {
                 case xpr::PluginState::Starting:
@@ -497,6 +531,15 @@ void MainWindow::refreshPluginMenu()
 
     bool anyItem = false;
 
+    // 菜单项可用性：启动类在运行中置灰，停止/重启类在未运行时置灰
+    auto itemEnabled = [this](const PluginInfo &p, const PluginMenuItem &item) -> bool {
+        const QString a = item.action.toLower();
+        const bool running = m_plugins->isRunning(p.id);
+        if (a == QLatin1String("launch")) return !running;
+        if (a == QLatin1String("stop") || a == QLatin1String("restart")) return running;
+        return true;
+    };
+
     for (const PluginInfo &p : m_plugins->plugins()) {
         if (!p.menuItems.isEmpty()) {
             // 声明了 menuTitle 的插件单独成顶级菜单
@@ -517,6 +560,7 @@ void MainWindow::refreshPluginMenu()
                     runPluginMenuAction(p, item);
                 });
                 act->setToolTip(p.description.isEmpty() ? p.name : p.description);
+                act->setEnabled(itemEnabled(p, item));
             }
             m_serviceMenu->addSeparator();
             anyItem = true;
@@ -567,6 +611,7 @@ void MainWindow::refreshPluginMenu()
                 runPluginMenuAction(p, item);
             });
             act->setToolTip(p.description.isEmpty() ? p.name : p.description);
+            act->setEnabled(itemEnabled(p, item));
         }
         m_pluginTopMenus.append(menu);
     }
@@ -660,6 +705,26 @@ void MainWindow::showPluginStatus(const PluginInfo &plugin)
     if (pid > 0) lines << QStringLiteral("进程：PID %1").arg(pid);
     lines << QStringLiteral("目录：%1").arg(QDir::toNativeSeparators(plugin.dir));
 
+    // 插件若声明了 statusFile，读取它展示运行期状态（端口、邀请码等）
+    if (!plugin.statusFile.isEmpty()) {
+        QFile f(plugin.statusFile);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+            if (doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                if (!obj.isEmpty()) {
+                    lines << QString();
+                    lines << QStringLiteral("运行状态：");
+                    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+                        lines << QStringLiteral("  %1：%2")
+                                     .arg(it.key(), it.value().toVariant().toString());
+                    }
+                }
+            }
+            f.close();
+        }
+    }
+
     const QStringList logs = m_plugins->logOf(plugin.id);
     if (!logs.isEmpty()) {
         lines << QString();
@@ -683,7 +748,7 @@ void MainWindow::showPluginStatus(const PluginInfo &plugin)
 
 void MainWindow::setupPluginPanels()
 {
-    if (!m_rightTabs) return;
+    if (!m_rightTabs || !m_renderers) return;
 
     // 清掉旧的插件标签（保留第一个「成员」）
     while (m_rightTabs->count() > 1) {
@@ -695,23 +760,17 @@ void MainWindow::setupPluginPanels()
     for (const PluginInfo &p : m_plugins->plugins()) {
         if (!p.panel.valid) continue;
 
-        // 内置面板：插件管理
-        if (p.panel.type == QLatin1String("plugin-manager")) {
-            auto *panel = new PluginManagerPanel(m_plugins, m_rightTabs);
-            m_rightTabs->addTab(panel, p.panel.title.left(12));
-            continue;
+        QWidget *w = m_renderers->create(p, p.panel, m_rightTabs);
+        if (!w) {
+            // 自举验证点：未注册的渲染器在这里显形，而不是被静默跳过
+            auto *label = new QLabel(
+                QStringLiteral("未知渲染器：%1\n插件：%2").arg(p.panel.type, p.name), m_rightTabs);
+            label->setAlignment(Qt::AlignCenter);
+            label->setWordWrap(true);
+            w = label;
         }
 
-        QFile f(p.panel.absPath);
-        if (!f.open(QIODevice::ReadOnly)) continue;
-        const QByteArray html = f.read(512 * 1024);
-        f.close();
-
-        auto *view = new QTextBrowser(m_rightTabs);
-        view->setOpenExternalLinks(true);
-        view->setHtml(QString::fromUtf8(html));
-
-        m_rightTabs->addTab(view, p.panel.title.left(12));
+        m_rightTabs->addTab(w, p.panel.title.left(12));
     }
 }
 

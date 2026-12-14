@@ -16,6 +16,7 @@
 #endif
 
 #include <windows.h>
+#include <shlobj.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -150,8 +151,21 @@ std::string randomInvite()
     return s;
 }
 
+/**
+ * Roaming AppData 目录。
+ *
+ * 优先用 Known Folder 接口：环境变量在某些启动方式下会被改写（例如经由
+ * MSYS/POSIX 层启动时会变成 /c/Users/... 形式），用它更可靠。
+ */
 std::wstring appDataDir()
 {
+    PWSTR p = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p)) && p != nullptr) {
+        std::wstring s(p);
+        CoTaskMemFree(p);
+        return s;
+    }
+
     wchar_t buf[MAX_PATH] = {0};
     DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
     if (n == 0) return L".";
@@ -168,6 +182,169 @@ bool fileExists(const std::wstring &p)
 std::wstring quote(const std::wstring &s)
 {
     return L"\"" + s + L"\"";
+}
+
+// ---------------------------------------------------------------------------
+// 文件读写（宽路径走 Win32，避免 std::ifstream 的窄路径限制）
+// ---------------------------------------------------------------------------
+
+DWORD g_lastFileError = 0;
+
+bool ensureDir(const std::wstring &dir)
+{
+    g_lastFileError = 0;
+    DWORD attr = GetFileAttributesW(dir.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        if (attr & FILE_ATTRIBUTE_DIRECTORY) return true;
+        g_lastFileError = ERROR_ALREADY_EXISTS; // 同名文件占位
+        return false;
+    }
+    if (CreateDirectoryW(dir.c_str(), nullptr) != 0) return true;
+    g_lastFileError = GetLastError();
+    return false;
+}
+
+bool writeFileUtf8(const std::wstring &path, const std::string &data)
+{
+    g_lastFileError = 0;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        g_lastFileError = GetLastError();
+        return false;
+    }
+
+    DWORD written = 0;
+    const BOOL ok = WriteFile(h, data.data(), DWORD(data.size()), &written, nullptr);
+    if (!ok || written != data.size()) g_lastFileError = GetLastError();
+    CloseHandle(h);
+    return ok != FALSE && written == data.size();
+}
+
+std::string readFileUtf8(const std::wstring &path)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return std::string();
+
+    std::string out;
+    char buf[4096];
+    DWORD read = 0;
+    while (ReadFile(h, buf, sizeof(buf), &read, nullptr) && read > 0) {
+        out.append(buf, read);
+    }
+    CloseHandle(h);
+    return out;
+}
+
+/** JSON 字符串转义（UTF-8 原样保留，只处理引号/反斜杠/控制字符） */
+std::string jsonEscape(const std::string &s)
+{
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                char b[8];
+                std::snprintf(b, sizeof(b), "\\u%04x", c);
+                out += b;
+            } else {
+                out += char(c);
+            }
+        }
+    }
+    return out;
+}
+
+std::string nowText()
+{
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    localtime_s(&tm, &t);
+    char buf[32];
+    std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
+    return buf;
+}
+
+// ---------------------------------------------------------------------------
+// 配置持久化：%APPDATA%\TYChat\hub.config
+// ---------------------------------------------------------------------------
+
+struct HubConfig
+{
+    std::string name;
+    std::string port;
+    std::string invite;
+    std::string db;
+    bool isPublic = true;
+    bool loaded = false;
+};
+
+HubConfig loadConfig(const std::wstring &path)
+{
+    HubConfig c;
+    const std::string text = readFileUtf8(path);
+    if (text.empty()) return c;
+
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) nl = text.size();
+
+        std::string line = text.substr(pos, nl - pos);
+        pos = nl + 1;
+
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+
+        const std::string key = line.substr(0, eq);
+        const std::string value = line.substr(eq + 1);
+
+        if (key == "name") c.name = value;
+        else if (key == "port") c.port = value;
+        else if (key == "invite") c.invite = value;
+        else if (key == "db") c.db = value;
+        else if (key == "public") c.isPublic = (value != "0");
+    }
+
+    c.loaded = !(c.name.empty() && c.port.empty() && c.invite.empty());
+    return c;
+}
+
+bool saveConfig(const std::wstring &path, const HubConfig &c)
+{
+    std::string text;
+    text += "# TYChat 服务端配置（由 TYChat-backend 自动生成，可直接编辑）\n";
+    text += "name=" + c.name + "\n";
+    text += "port=" + c.port + "\n";
+    text += "invite=" + c.invite + "\n";
+    text += "public=" + std::string(c.isPublic ? "1" : "0") + "\n";
+    text += "db=" + c.db + "\n";
+    return writeFileUtf8(path, text);
+}
+
+/** 写入运行状态，主程序「运行状态」动作会读取它 */
+bool writeState(const std::wstring &path, DWORD pid, const HubConfig &c, int port)
+{
+    std::string json = "{\n";
+    json += "  \"pid\": " + std::to_string(unsigned(pid)) + ",\n";
+    json += "  \"name\": \"" + jsonEscape(c.name) + "\",\n";
+    json += "  \"port\": " + std::to_string(port) + ",\n";
+    json += "  \"invite\": \"" + jsonEscape(c.invite) + "\",\n";
+    json += "  \"discovery\": \"" + std::string(c.isPublic ? "公开" : "私有") + "\",\n";
+    json += "  \"db\": \"" + jsonEscape(c.db) + "\",\n";
+    json += "  \"started\": \"" + nowText() + "\"\n";
+    json += "}\n";
+    return writeFileUtf8(path, json);
 }
 
 } // namespace
@@ -212,17 +389,52 @@ int main()
         return 1;
     }
 
-    // ---- 交互收集配置 ----
-    const std::string name = ask("  服务端名称", "TYChat Hub", true);
-    std::string portText = ask("  监听端口", "8418", true);
+    // ---- 配置与状态文件 ----
+    const std::wstring cfgDir = appDataDir() + L"\\TYChat";
+    const bool dirOk = ensureDir(cfgDir);
+    const std::wstring cfgPath = cfgDir + L"\\hub.config";
+    const std::wstring statePath = cfgDir + L"\\hub.state";
 
-    const std::string generatedInvite = randomInvite();
-    const std::string invite = ask("  邀请码（给对方连接用）", generatedInvite, true);
+    const HubConfig saved = loadConfig(cfgPath);
+    bool useSaved = false;
 
-    const bool isPublic = askYes("  允许同网段自动发现？选 n 则只能填 IP 连", true);
+    if (saved.loaded) {
+        outLine("  找到上次的配置：");
+        outLine("    名称   : " + saved.name);
+        outLine("    端口   : " + saved.port);
+        outLine("    邀请码 : " + saved.invite);
+        outLine("    发现   : " + std::string(saved.isPublic ? "公开" : "私有"));
+        outLine("    数据库 : " + saved.db);
+        outLine();
+        useSaved = askYes("  直接使用这份配置启动？选 n 重新配置", true);
+        outLine();
+    }
 
-    const std::string defaultDb = narrow(appDataDir() + L"\\TYChat\\tychat.db");
-    const std::string dbPath = ask("  数据库路径", defaultDb, true);
+    std::string name;
+    std::string portText;
+    std::string invite;
+    std::string dbPath;
+    bool isPublic = true;
+
+    if (useSaved) {
+        name = saved.name;
+        portText = saved.port;
+        invite = saved.invite;
+        dbPath = saved.db;
+        isPublic = saved.isPublic;
+    } else {
+        name = ask("  服务端名称", saved.name.empty() ? std::string("TYChat Hub") : saved.name, true);
+        portText = ask("  监听端口", saved.port.empty() ? std::string("8418") : saved.port, true);
+
+        const std::string generatedInvite = saved.invite.empty() ? randomInvite() : saved.invite;
+        invite = ask("  邀请码（给对方连接用）", generatedInvite, true);
+
+        isPublic = askYes("  允许同网段自动发现？选 n 则只能填 IP 连",
+                          saved.loaded ? saved.isPublic : true);
+
+        const std::string defaultDb = narrow(appDataDir() + L"\\TYChat\\tychat.db");
+        dbPath = ask("  数据库路径", saved.db.empty() ? defaultDb : saved.db, true);
+    }
 
     // ---- 校验端口 ----
     int port = std::atoi(portText.c_str());
@@ -230,6 +442,20 @@ int main()
         outLine();
         outLine("  端口无效，改用默认 8418。");
         port = 8418;
+    }
+
+    // 记住本次配置，下次启动可以一键复用
+    HubConfig cfg;
+    cfg.name = name;
+    cfg.port = std::to_string(port);
+    cfg.invite = invite;
+    cfg.db = dbPath;
+    cfg.isPublic = isPublic;
+    const bool cfgSaved = saveConfig(cfgPath, cfg);
+    if (!dirOk || !cfgSaved) {
+        outLine();
+        outLine("  [提示] 无法保存配置到：" + narrow(cfgDir));
+        outLine("         下次启动需要重新填写（不影响本次使用）。");
     }
 
     // ---- 汇总确认 ----
@@ -283,12 +509,18 @@ int main()
 
     CloseHandle(pi.hThread);
 
+    // 把运行状态写给主程序（「服务端 → 运行状态」会读它）
+    writeState(statePath, pi.dwProcessId, cfg, port);
+
     // 子进程与本进程共用控制台：Ctrl+C 会同时送达，服务端自己的 SIGINT 处理会优雅关闭
     WaitForSingleObject(pi.hProcess, INFINITE);
 
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
+
+    // 服务端已退出，状态文件不再有效
+    DeleteFileW(statePath.c_str());
 
     outLine();
     outLine("  服务端已退出（退出码 " + std::to_string(int(code)) + "）。");

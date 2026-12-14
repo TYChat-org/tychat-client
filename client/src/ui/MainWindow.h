@@ -24,6 +24,7 @@ namespace tychat {
 class MessageBubbleDelegate;
 class MessageModel;
 class SessionStore;
+class PanelRendererRegistry;
 struct Message;
 
 /**
@@ -80,6 +81,7 @@ private:
     NetClient *m_net = nullptr;
     SessionStore *m_store = nullptr;
     PluginManager *m_plugins = nullptr;
+    PanelRendererRegistry *m_renderers = nullptr;
     FileClient *m_files = nullptr;
     QMenu *m_serviceMenu = nullptr;
     /** 插件贡献的独立顶级菜单（标题 → 菜单），刷新时整组重建 */

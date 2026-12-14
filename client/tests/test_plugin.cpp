@@ -432,12 +432,12 @@ static void testBuiltinRendererMapping()
     CHECK_EQ(km.panels.first().renderer, QStringLiteral("builtin.manager"));
     CHECK(km.panels.first().valid);
 
-    // 门面投影：v1 的 UI 代码仍然看到 plugin-manager
+    // 门面投影：M3 起直接暴露渲染器名，由 PanelRendererRegistry 查表
     PluginManager pm;
     CHECK_EQ(pm.scan(root), 1);
     const PluginInfo info = pm.findFirst(QStringLiteral("builtin"));
     CHECK(info.builtin);
-    CHECK_EQ(info.panel.type, QStringLiteral("plugin-manager"));
+    CHECK_EQ(info.panel.type, QStringLiteral("builtin.manager"));
     CHECK_EQ(info.panel.title, QStringLiteral("插件"));
 }
 

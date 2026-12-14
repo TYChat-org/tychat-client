@@ -88,7 +88,7 @@ if ($isBackend) {
     $scanDirs  = @('tools')
     $fileFilter = @('backend.cpp')
     $exeName   = 'TYChat-backend.exe'
-    $libNames  = @()
+    $libNames  = @('-lshell32', '-lole32', '-luuid')
     $extraFlag = @()
     $defines = @('-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG')
     $title = '服务端启动器'
@@ -264,4 +264,13 @@ if (-not $isTest -and -not $isTool -and -not $isBackend) {
             Write-Host '      完成，可以直接运行 build/client/bin/tychat.exe' -ForegroundColor DarkGray
         }
     }
+}
+
+# 离屏平台插件：测试模式也要用（windeployqt 不会部署它）。
+# 一旦 bin/platforms 存在，Qt 就只在该目录找平台插件，缺 offscreen 会导致测试无法启动。
+$platDir = Join-Path (Join-Path $ClientDir $BinRel) 'platforms'
+$offscreen = Join-Path $QtDir 'plugins\platforms\qoffscreen.dll'
+if ((Test-Path $platDir) -and -not (Test-Path (Join-Path $platDir 'qoffscreen.dll')) -and
+    (Test-Path $offscreen)) {
+    Copy-Item $offscreen $platDir
 }
