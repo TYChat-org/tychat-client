@@ -83,9 +83,8 @@ struct PluginInfo
      */
     QString statusFile;
 
-    /** 清单声明的权限（信任确认框要展示给用户） */
+    /** 清单声明的权限（信任确认框要展示给用户；声明 ≠ 授权） */
     QStringList permissions;
-    QString permissionsMode = QStringLiteral("advisory");
 
     QList<PluginMenuItem> menuItems;
     PluginPanel panel;

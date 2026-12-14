@@ -144,11 +144,17 @@ public:
     /** 当前清单与用户上次确认的哈希是否一致 */
     TrustInfo trustInfo(const QString &id) const;
 
-    /** 记录「当前清单已被信任」 */
+    /** 记录「当前清单已被信任」，并把清单声明的权限写入授权列表 */
     void trust(const QString &id);
 
     /** 撤销信任（下次启动会重新弹确认框） */
     void revokeTrust(const QString &id);
+
+    /**
+     * 该插件的某项权限是否已被用户授予。
+     * 判定链：清单哈希一致（已信任） && 授权列表包含该权限。
+     */
+    bool isAuthorized(const QString &id, const QString &permission) const;
 
     PluginLog *log() const { return m_log; }
 

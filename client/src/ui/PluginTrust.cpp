@@ -70,6 +70,10 @@ QString formatTrustPrompt(const PluginInfo &plugin, const QString &currentHash, 
                 .arg(shortHash.toHtmlEscaped(),
                      changed ? QString() : QStringLiteral("（确认后记住）"));
 
+    html += QStringLiteral(
+        "<br/><span style='color:#888'>点「信任并启动」即表示你同意授予上述权限；"
+        "插件清单一旦变化，需要重新确认。</span>");
+
     return html;
 }
 

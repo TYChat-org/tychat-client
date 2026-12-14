@@ -2,11 +2,40 @@
 
 #include <QHash>
 #include <QString>
+#include <QStringList>
 
 namespace xpr {
 
 /**
- * 信任状态。
+ * 用户对某个插件的授权记录。
+ *
+ * 关键原则：**清单只负责声明，不负责授予。**
+ * hash   = 用户确认时的清单指纹
+ * grants = 用户确认时勾选（或全选）的权限
+ *
+ * 两者只要有一个对不上，插件就拿不到权限：
+ *   - hash 为空          → 从未信任
+ *   - hash 与当前不符    → 清单变了，需要重新确认
+ *   - grants 不含该权限  → 该权限未被授予
+ */
+struct TrustRecord
+{
+    QString hash;
+    QStringList grants;
+
+    bool trustedFor(const QString &currentHash) const
+    {
+        return !hash.isEmpty() && hash == currentHash;
+    }
+
+    bool grantsPermission(const QString &currentHash, const QString &permission) const
+    {
+        return trustedFor(currentHash) && grants.contains(permission);
+    }
+};
+
+/**
+ * 信任状态（供 UI 与诊断使用）。
  *
  * 信任的对象是**清单内容**而不是插件名：记下用户确认时的清单哈希，
  * 之后只要 plugin.json 改了一个字节（升级、改权限、被篡改），
@@ -16,6 +45,7 @@ struct TrustInfo
 {
     QString storedHash;  // 用户上次确认时的清单哈希；空 = 从未信任
     QString currentHash; // 当前磁盘上清单的哈希
+    QStringList grants;  // 已授予的权限
 
     bool trusted() const { return !storedHash.isEmpty() && storedHash == currentHash; }
 
@@ -27,9 +57,9 @@ struct TrustInfo
 };
 
 /**
- * 信任记录的存储后端。
+ * 信任与授权记录的存储后端。
  *
- * 抽成接口是为了让内核的信任判断可以脱离 QSettings 单测，
+ * 抽成接口是为了让内核的权限判定可以脱离 QSettings 单测，
  * 也方便将来换成签名验证（存的是签名而不是哈希）。
  */
 class TrustStore
@@ -37,20 +67,20 @@ class TrustStore
 public:
     virtual ~TrustStore() = default;
 
-    virtual QString storedHash(const QString &pluginId) const = 0;
-    virtual void setHash(const QString &pluginId, const QString &hash) = 0;
+    virtual TrustRecord record(const QString &pluginId) const = 0;
+    virtual void save(const QString &pluginId, const TrustRecord &record) = 0;
     virtual void clear(const QString &pluginId) = 0;
 };
 
-/** 生产实现：QSettings（%APPDATA%/TYChat/TYChat.ini 的 plugins/trusted/<id>） */
+/** 生产实现：QSettings（%APPDATA%/TYChat/TYChat.ini） */
 class SettingsTrustStore : public TrustStore
 {
 public:
     /** @param settingsPath 为空时用 QSettings 默认位置；测试可传临时 .ini */
     explicit SettingsTrustStore(const QString &settingsPath = QString());
 
-    QString storedHash(const QString &pluginId) const override;
-    void setHash(const QString &pluginId, const QString &hash) override;
+    TrustRecord record(const QString &pluginId) const override;
+    void save(const QString &pluginId, const TrustRecord &record) override;
     void clear(const QString &pluginId) override;
 
 private:
@@ -61,12 +91,15 @@ private:
 class MemoryTrustStore : public TrustStore
 {
 public:
-    QString storedHash(const QString &pluginId) const override { return m_hashes.value(pluginId); }
-    void setHash(const QString &pluginId, const QString &hash) override { m_hashes.insert(pluginId, hash); }
-    void clear(const QString &pluginId) override { m_hashes.remove(pluginId); }
+    TrustRecord record(const QString &pluginId) const override { return m_records.value(pluginId); }
+    void save(const QString &pluginId, const TrustRecord &record) override
+    {
+        m_records.insert(pluginId, record);
+    }
+    void clear(const QString &pluginId) override { m_records.remove(pluginId); }
 
 private:
-    QHash<QString, QString> m_hashes;
+    QHash<QString, TrustRecord> m_records;
 };
 
 } // namespace xpr

@@ -11,6 +11,7 @@
 #include "xpr/Manifest.h"
 #include "xpr/PluginLog.h"
 #include "xpr/RpcChannel.h"
+#include "xpr/TrustStore.h"
 
 namespace xpr {
 
@@ -32,24 +33,37 @@ bool RpcDispatcher::checkPermission(const QString &pluginId, const QString &perm
                                     const Manifest &manifest, const QString &method,
                                     RpcChannel *channel, const QJsonValue &id)
 {
-    if (manifest.permissions.contains(permission)) return true;
-
-    emit permissionNoted(pluginId, permission);
-
-    // strict：拒绝并回 -32003
-    if (manifest.permissionsMode == QLatin1String("strict")) {
+    // fail-closed：没有信任存储就一律拒绝，不给"忘了注入 = 全放行"的机会
+    if (!m_trust) {
         appendLog(m_log, pluginId,
-                  QStringLiteral("[权限] 拒绝 %1：清单未声明 %2").arg(method, permission), true);
-        channel->sendError(id, errors::kPermissionDenied,
-                           QStringLiteral("缺少权限：%1").arg(permission));
+                  QStringLiteral("[权限] 拒绝 %1：内核未注入信任存储").arg(method), true);
+        channel->sendError(id, errors::kPermissionDenied, QStringLiteral("内核未就绪"));
         return false;
     }
 
-    // advisory（默认）：只记账，继续执行——给存量插件留过渡期
-    appendLog(m_log, pluginId,
-              QStringLiteral("[权限] %1 调用了需要 %2 的方法（%3），advisory 模式：仅记录")
-                  .arg(pluginId, permission, method),
-              false);
+    const TrustRecord rec = m_trust->record(pluginId);
+
+    // 1. 必须已信任当前清单（用户确认过，且清单没变）
+    if (!rec.trustedFor(manifest.manifestHash)) {
+        emit permissionNoted(pluginId, permission);
+        appendLog(m_log, pluginId,
+                  QStringLiteral("[权限] 拒绝 %1：插件未被信任（清单未确认或已变更）").arg(method),
+                  true);
+        channel->sendError(id, errors::kPermissionDenied,
+                           QStringLiteral("插件未被信任：请先在插件面板确认该插件的权限"));
+        return false;
+    }
+
+    // 2. 该权限必须被用户授予（清单里写 permission 只是申请，不是授权）
+    if (!rec.grants.contains(permission)) {
+        emit permissionNoted(pluginId, permission);
+        appendLog(m_log, pluginId,
+                  QStringLiteral("[权限] 拒绝 %1：未授予 %2").arg(method, permission), true);
+        channel->sendError(id, errors::kPermissionDenied,
+                           QStringLiteral("未被授予权限：%1").arg(permission));
+        return false;
+    }
+
     return true;
 }
 

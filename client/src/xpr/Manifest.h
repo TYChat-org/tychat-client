@@ -124,13 +124,6 @@ struct Manifest
     QStringList capabilities;
     QStringList permissions;
     QStringList subscriptions;
-
-    /**
-     * 权限模式：
-     *   advisory（默认）—— 未声明的权限只记录不拦截，便于存量插件过渡
-     *   strict         —— 未声明的权限直接返回 -32003
-     */
-    QString permissionsMode = QStringLiteral("advisory");
     QList<MenuContribution> menus;
     QList<PanelContribution> panels;
     QList<PipelineContribution> pipelines;

@@ -2,56 +2,61 @@
 
 #include <QSettings>
 
+#include <memory>
+
 namespace xpr {
 
 namespace {
+
 const QString kKeyPrefix = QStringLiteral("plugins/trusted/");
+const QString kGrantPrefix = QStringLiteral("plugins/grants/");
+const QChar kListSeparator = QLatin1Char('\n');
+
+/** QSettings 不可拷贝，这里按需构造：空路径用默认位置，否则用指定 ini */
+std::unique_ptr<QSettings> openSettings(const QString &path)
+{
+    if (path.isEmpty()) return std::make_unique<QSettings>();
+    return std::make_unique<QSettings>(path, QSettings::IniFormat);
 }
+
+} // namespace
 
 SettingsTrustStore::SettingsTrustStore(const QString &settingsPath)
     : m_path(settingsPath)
 {
 }
 
-QString SettingsTrustStore::storedHash(const QString &pluginId) const
+TrustRecord SettingsTrustStore::record(const QString &pluginId) const
 {
-    if (pluginId.isEmpty()) return QString();
+    TrustRecord rec;
+    if (pluginId.isEmpty()) return rec;
 
-    if (m_path.isEmpty()) {
-        QSettings settings;
-        return settings.value(kKeyPrefix + pluginId).toString();
+    const auto settings = openSettings(m_path);
+    rec.hash = settings->value(kKeyPrefix + pluginId).toString();
+
+    const QString grants = settings->value(kGrantPrefix + pluginId).toString();
+    if (!grants.isEmpty()) {
+        rec.grants = grants.split(kListSeparator, Qt::SkipEmptyParts);
     }
-
-    QSettings settings(m_path, QSettings::IniFormat);
-    return settings.value(kKeyPrefix + pluginId).toString();
+    return rec;
 }
 
-void SettingsTrustStore::setHash(const QString &pluginId, const QString &hash)
+void SettingsTrustStore::save(const QString &pluginId, const TrustRecord &record)
 {
     if (pluginId.isEmpty()) return;
 
-    if (m_path.isEmpty()) {
-        QSettings settings;
-        settings.setValue(kKeyPrefix + pluginId, hash);
-        return;
-    }
-
-    QSettings settings(m_path, QSettings::IniFormat);
-    settings.setValue(kKeyPrefix + pluginId, hash);
+    const auto settings = openSettings(m_path);
+    settings->setValue(kKeyPrefix + pluginId, record.hash);
+    settings->setValue(kGrantPrefix + pluginId, record.grants.join(kListSeparator));
 }
 
 void SettingsTrustStore::clear(const QString &pluginId)
 {
     if (pluginId.isEmpty()) return;
 
-    if (m_path.isEmpty()) {
-        QSettings settings;
-        settings.remove(kKeyPrefix + pluginId);
-        return;
-    }
-
-    QSettings settings(m_path, QSettings::IniFormat);
-    settings.remove(kKeyPrefix + pluginId);
+    const auto settings = openSettings(m_path);
+    settings->remove(kKeyPrefix + pluginId);
+    settings->remove(kGrantPrefix + pluginId);
 }
 
 } // namespace xpr

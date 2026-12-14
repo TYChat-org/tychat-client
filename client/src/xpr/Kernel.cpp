@@ -118,6 +118,7 @@ Kernel::Kernel(QObject *parent)
     // ---- 信任存储（M4.5）----
     m_ownedTrust = new SettingsTrustStore();
     m_trust = m_ownedTrust;
+    m_dispatcher->setTrustStore(m_trust);
 
     // ---- 存活检查（M5）----
     m_pingTimer = new QTimer(this);
@@ -592,7 +593,9 @@ QJsonObject Kernel::panelData(const QString &pluginId, const QString &panelId) c
 
 void Kernel::setTrustStore(TrustStore *store)
 {
-    if (store) m_trust = store;
+    if (!store) return;
+    m_trust = store;
+    if (m_dispatcher) m_dispatcher->setTrustStore(store);
 }
 
 TrustInfo Kernel::trustInfo(const QString &id) const
@@ -601,8 +604,10 @@ TrustInfo Kernel::trustInfo(const QString &id) const
     const Manifest *m = findByIdPtr(id);
     if (!m || !m_trust) return info;
 
+    const TrustRecord rec = m_trust->record(id);
+    info.storedHash = rec.hash;
+    info.grants = rec.grants;
     info.currentHash = m->manifestHash;
-    info.storedHash = m_trust->storedHash(id);
     return info;
 }
 
@@ -611,9 +616,15 @@ void Kernel::trust(const QString &id)
     const Manifest *m = findByIdPtr(id);
     if (!m || !m_trust) return;
 
-    m_trust->setHash(id, m->manifestHash);
+    TrustRecord rec;
+    rec.hash = m->manifestHash;
+    rec.grants = m->permissions; // 用户确认整份清单 = 授予清单声明的全部权限
+    m_trust->save(id, rec);
+
     m_log->append(id,
-                  QStringLiteral("[信任] 已记录清单哈希 %1").arg(m->manifestHash.left(12)),
+                  QStringLiteral("[信任] 已授权 %1 项权限（清单哈希 %2）")
+                      .arg(rec.grants.size())
+                      .arg(m->manifestHash.left(12)),
                   false);
 }
 
@@ -621,7 +632,14 @@ void Kernel::revokeTrust(const QString &id)
 {
     if (!m_trust) return;
     m_trust->clear(id);
-    m_log->append(id, QStringLiteral("[信任] 已撤销"), false);
+    m_log->append(id, QStringLiteral("[信任] 已撤销，权限全部失效"), false);
+}
+
+bool Kernel::isAuthorized(const QString &id, const QString &permission) const
+{
+    const Manifest *m = findByIdPtr(id);
+    if (!m || !m_trust) return false;
+    return m_trust->record(id).grantsPermission(m->manifestHash, permission);
 }
 
 void Kernel::runPipeline(Pipeline::Stage stage, const QJsonObject &message, int budgetMs,

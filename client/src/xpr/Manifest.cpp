@@ -152,12 +152,6 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
     for (const QJsonValue &p : o.value(QStringLiteral("permissions")).toArray()) {
         if (p.isString()) m.permissions.append(p.toString());
     }
-
-    // 权限模式：缺省 advisory（只记录不拦截），strict 才真正拒绝
-    m.permissionsMode = trimmedString(o, QStringLiteral("permissionsMode"));
-    if (m.permissionsMode != QLatin1String("strict")) {
-        m.permissionsMode = QStringLiteral("advisory");
-    }
     for (const QJsonValue &s : o.value(QStringLiteral("subscriptions")).toArray()) {
         if (s.isString()) m.subscriptions.append(s.toString());
     }

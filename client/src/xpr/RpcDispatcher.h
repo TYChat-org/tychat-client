@@ -11,6 +11,7 @@ namespace xpr {
 
 class PluginLog;
 class RpcChannel;
+class TrustStore;
 struct Manifest;
 
 /**
@@ -34,6 +35,12 @@ public:
     void setLog(PluginLog *log) { m_log = log; }
 
     /**
+     * 注入信任存储。权限判定完全依赖它——**清单只负责声明，不负责授予**。
+     * 未注入时所有需要权限的方法都会被拒绝（fail-closed）。
+     */
+    void setTrustStore(TrustStore *store) { m_trust = store; }
+
+    /**
      * 处理一条插件请求。
      * @param channel 用于回包（result / error）
      */
@@ -52,9 +59,15 @@ signals:
 
 private:
     /**
-     * 检查并记录一次权限使用。
+     * 检查权限。
      * @returns false 表示已被拒绝（已回 -32003），调用方必须立即 return；
-     *          true 表示可以继续（权限已声明，或处于 advisory 模式）
+     *          true 表示可以继续
+     *
+     * 判定链（fail-closed）：
+     *   1. 已注入 TrustStore，否则拒绝
+     *   2. 用户确认过的清单哈希 == 当前清单哈希（即「已信任」）
+     *   3. 用户授予的权限列表包含该权限
+     * 插件自己写在 plugin.json 里的 permissions **不是**授权，只是申请。
      */
     bool checkPermission(const QString &pluginId, const QString &permission,
                          const Manifest &manifest, const QString &method,
@@ -64,6 +77,7 @@ private:
 
     HostCallbacks m_callbacks;
     PluginLog *m_log = nullptr;
+    TrustStore *m_trust = nullptr;
 };
 
 } // namespace xpr
