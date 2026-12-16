@@ -219,6 +219,7 @@ void PluginManager::runPipeline(xpr::Pipeline::Stage stage, const QJsonObject &m
                               out.insert(QStringLiteral("message"), result.message);
                               out.insert(QStringLiteral("decidedBy"), result.decidedBy);
                               out.insert(QStringLiteral("timedOut"), result.timedOut);
+                              out.insert(QStringLiteral("busy"), result.busy);
                               if (done) done(out);
                           });
 }
@@ -236,6 +237,11 @@ xpr::TrustInfo PluginManager::trustInfo(const QString &id) const
 void PluginManager::trust(const QString &id)
 {
     m_kernel->trust(id);
+}
+
+void PluginManager::trustWithGrants(const QString &id, const QStringList &grants)
+{
+    m_kernel->trustWithGrants(id, grants);
 }
 
 void PluginManager::revokeTrust(const QString &id)

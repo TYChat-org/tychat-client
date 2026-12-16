@@ -29,14 +29,25 @@ void Pipeline::setInvoker(Invoker invoker)
 void Pipeline::run(Stage stage, const QJsonObject &message, int budgetMs,
                    std::function<void(const Result &)> done)
 {
-    // 同时只允许一条消息在管道里：并发会让「谁改了消息」变得不可解释
     if (m_running) {
-        Result busy;
-        busy.message = message;
-        if (done) done(busy);
+        // 并发请求进入有界 FIFO 队列；队列满时明确拒绝（busy=true），不再静默按 pass 放行
+        if (m_pending.size() >= kMaxPending) {
+            Result rejected;
+            rejected.message = message;
+            rejected.busy = true;
+            if (done) done(rejected);
+            return;
+        }
+        m_pending.enqueue(Request{ stage, message, budgetMs, std::move(done) });
         return;
     }
 
+    startRequest(stage, message, budgetMs, std::move(done));
+}
+
+void Pipeline::startRequest(Stage stage, const QJsonObject &message, int budgetMs,
+                            std::function<void(const Result &)> done)
+{
     m_running = true;
     m_stage = stage;
     m_message = message;
@@ -120,7 +131,21 @@ void Pipeline::finish(const Result &result)
 
     auto done = m_done;
     m_done = nullptr;
+
+    // 先取出队列里的下一条，再回调调用方：回调里同步发起的新请求会排到队尾
+    bool hasNext = !m_pending.isEmpty();
+    Request next;
+    if (hasNext) next = m_pending.dequeue();
+
     if (done) done(result);
+
+    if (!hasNext) return;
+    if (m_running) {
+        // done 回调里又启动了新的请求（重入）：把取出的下一条放回队首
+        m_pending.prepend(std::move(next));
+        return;
+    }
+    startRequest(next.stage, next.message, next.budgetMs, std::move(next.done));
 }
 
 } // namespace xpr

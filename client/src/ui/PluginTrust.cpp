@@ -1,7 +1,12 @@
 #include "ui/PluginTrust.h"
 
-#include <QMessageBox>
+#include <QCheckBox>
+#include <QDialog>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
 #include <QPushButton>
+#include <QVBoxLayout>
 
 #include "core/PluginManager.h"
 
@@ -51,7 +56,7 @@ QString formatTrustPrompt(const PluginInfo &plugin, const QString &currentHash, 
     if (plugin.permissions.isEmpty()) {
         html += QStringLiteral("该插件<b>没有申请任何额外权限</b>，只能被动接收事件。<br/>");
     } else {
-        html += QStringLiteral("该插件将获得以下权限：<br/><ul>");
+        html += QStringLiteral("该插件申请以下权限（在下方逐项勾选，未勾选的不会被授予）：<br/><ul>");
         for (const QString &p : plugin.permissions) {
             const QString label = permissionLabel(p);
             if (label == p) {
@@ -71,28 +76,85 @@ QString formatTrustPrompt(const PluginInfo &plugin, const QString &currentHash, 
                      changed ? QString() : QStringLiteral("（确认后记住）"));
 
     html += QStringLiteral(
-        "<br/><span style='color:#888'>点「信任并启动」即表示你同意授予上述权限；"
+        "<br/><span style='color:#888'>点「信任并启动」只授予下方勾选的权限；"
         "插件清单一旦变化，需要重新确认。</span>");
 
     return html;
 }
 
 bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString &currentHash,
+                        bool changed, QStringList *selectedPermissions,
+                        const QStringList *preselected)
+{
+    QDialog dlg(parent);
+    dlg.setWindowTitle(changed ? QStringLiteral("插件已变更，请重新确认")
+                               : QStringLiteral("首次启用插件"));
+
+    auto *layout = new QVBoxLayout(&dlg);
+
+    auto *intro = new QLabel(&dlg);
+    intro->setTextFormat(Qt::RichText);
+    intro->setWordWrap(true);
+    intro->setText(formatTrustPrompt(plugin, currentHash, changed));
+    layout->addWidget(intro);
+
+    QList<QCheckBox *> boxes;
+    if (!plugin.permissions.isEmpty()) {
+        auto *group = new QGroupBox(QStringLiteral("选择要授予的权限（未勾选的不会授予）"), &dlg);
+        auto *form = new QVBoxLayout(group);
+        for (const QString &p : plugin.permissions) {
+            const QString label = permissionLabel(p);
+            auto *cb = new QCheckBox(label == p ? p
+                                                : QStringLiteral("%1  (%2)").arg(label, p),
+                                     group);
+            // 默认策略：chat.sendAsUser（以用户身份发消息）默认不勾选，需用户显式勾选；
+            // 若传入了已有授权列表（修改授权），则按已有授权预勾选
+            const bool checked =
+                preselected ? preselected->contains(p) : (p != QLatin1String("chat.sendAsUser"));
+            cb->setChecked(checked);
+            form->addWidget(cb);
+            boxes.append(cb);
+        }
+        layout->addWidget(group);
+    }
+
+    auto *note = new QLabel(
+        QStringLiteral(
+            "说明：部分权限（fs.read:plugin、net.listen、net.connect、process.spawn、clipboard）"
+            "目前仅作声明——进程外插件是独立进程，内核无法阻止它直接访问系统资源；"
+            "勾选表示你知情并同意。"),
+        &dlg);
+    note->setWordWrap(true);
+    note->setStyleSheet(QStringLiteral("color:#888;"));
+    layout->addWidget(note);
+
+    auto *buttons = new QHBoxLayout();
+    buttons->addStretch();
+    auto *cancel = new QPushButton(QStringLiteral("取消"), &dlg);
+    auto *accept = new QPushButton(QStringLiteral("信任并启动"), &dlg);
+    accept->setDefault(true);
+    buttons->addWidget(cancel);
+    buttons->addWidget(accept);
+    layout->addLayout(buttons);
+
+    QObject::connect(accept, &QPushButton::clicked, &dlg, &QDialog::accept);
+    QObject::connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    if (dlg.exec() != QDialog::Accepted) return false;
+
+    if (selectedPermissions) {
+        selectedPermissions->clear();
+        for (int i = 0; i < boxes.size() && i < plugin.permissions.size(); ++i) {
+            if (boxes.at(i)->isChecked()) selectedPermissions->append(plugin.permissions.at(i));
+        }
+    }
+    return true;
+}
+
+bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString &currentHash,
                         bool changed)
 {
-    QMessageBox box(parent);
-    box.setWindowTitle(changed ? QStringLiteral("插件已变更，请重新确认")
-                               : QStringLiteral("首次启用插件"));
-    box.setIcon(QMessageBox::Warning);
-    box.setTextFormat(Qt::RichText);
-    box.setText(formatTrustPrompt(plugin, currentHash, changed));
-
-    QPushButton *accept = box.addButton(QStringLiteral("信任并启动"), QMessageBox::AcceptRole);
-    box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
-    box.setDefaultButton(accept);
-
-    box.exec();
-    return box.clickedButton() == accept;
+    return confirmPluginTrust(parent, plugin, currentHash, changed, nullptr, nullptr);
 }
 
 } // namespace tychat

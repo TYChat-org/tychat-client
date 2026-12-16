@@ -51,11 +51,14 @@ QByteArray RpcChannel::encodeResult(const QJsonValue &id, const QJsonValue &resu
     return toLine(o);
 }
 
-QByteArray RpcChannel::encodeError(const QJsonValue &id, int code, const QString &message)
+QByteArray RpcChannel::encodeError(const QJsonValue &id, int code, const QString &message,
+                                   const QJsonObject &data)
 {
     QJsonObject err;
     err.insert(QStringLiteral("code"), code);
     err.insert(QStringLiteral("message"), message);
+    // 权限类错误带 data.required（所需权限名），插件可据此提示用户勾选
+    if (!data.isEmpty()) err.insert(QStringLiteral("data"), data);
 
     QJsonObject o;
     o.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
@@ -111,9 +114,10 @@ void RpcChannel::sendResult(const QJsonValue &id, const QJsonValue &result)
     emit sendLine(encodeResult(id, result));
 }
 
-void RpcChannel::sendError(const QJsonValue &id, int code, const QString &message)
+void RpcChannel::sendError(const QJsonValue &id, int code, const QString &message,
+                           const QJsonObject &data)
 {
-    emit sendLine(encodeError(id, code, message));
+    emit sendLine(encodeError(id, code, message, data));
 }
 
 void RpcChannel::feed(const QByteArray &chunk)

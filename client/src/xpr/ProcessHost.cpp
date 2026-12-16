@@ -2,15 +2,55 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QProcessEnvironment>
 #include <QTimer>
 
 #include "plugin-api.h"
 #include "xpr/PluginLog.h"
 #include "xpr/RpcChannel.h"
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace xpr {
 
 namespace {
+
+/** 单条到插件的写入最多允许积压这么多（QProcess 写缓冲无上限会吃内存） */
+constexpr qint64 kMaxPendingWriteBytes = 1024 * 1024;
+
+#ifdef Q_OS_WIN
+/** 插件进程资源上限（Windows Job Object） */
+constexpr qint64 kPluginProcessMemoryLimit = 1024ll * 1024 * 1024; // 1 GiB / 进程
+constexpr qint64 kPluginJobMemoryLimit = 2048ll * 1024 * 1024;     // 2 GiB / 作业（含子进程）
+constexpr DWORD kPluginActiveProcessLimit = 16;
+
+/**
+ * 创建 Job Object：关闭句柄即杀掉作业内全部进程（插件崩溃/主程序退出不留孤儿），
+ * 同时限制单进程/整作业内存与子进程数。
+ */
+HANDLE createPluginJob()
+{
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) return nullptr;
+
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                                            | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+                                            | JOB_OBJECT_LIMIT_JOB_MEMORY
+                                            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    info.BasicLimitInformation.ActiveProcessLimit = kPluginActiveProcessLimit;
+    info.ProcessMemoryLimit = static_cast<SIZE_T>(kPluginProcessMemoryLimit);
+    info.JobMemoryLimit = static_cast<SIZE_T>(kPluginJobMemoryLimit);
+
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))) {
+        CloseHandle(job);
+        return nullptr;
+    }
+    return job;
+}
+#endif
 
 /**
  * 检测路径是否含非 ASCII 字符。
@@ -46,6 +86,7 @@ ProcessHost::~ProcessHost()
             m_proc->waitForFinished(2000);
         }
     }
+    releaseJob();
 }
 
 bool ProcessHost::isRunning() const
@@ -87,6 +128,8 @@ bool ProcessHost::start(QString *error)
         m_rpc = nullptr;
     }
 
+    m_userStopRequested = false;
+
     m_proc = new QProcess(this);
     m_proc->setWorkingDirectory(m_manifest.dir);
     m_proc->setProgram(exe);
@@ -95,6 +138,15 @@ bool ProcessHost::start(QString *error)
     const bool rpcMode = (m_manifest.stdio == StdioMode::Rpc);
     m_proc->setProcessChannelMode(rpcMode ? QProcess::SeparateChannels
                                           : QProcess::MergedChannels);
+
+    if (rpcMode) {
+        // 注入标识：插件可据此切到无控制台的 RPC 模式（如 TYChat-backend）
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("XPR_STDIO"), QStringLiteral("rpc"));
+        env.insert(QStringLiteral("XPR_PLUGIN_ID"), m_manifest.id);
+        env.insert(QStringLiteral("XPR_PLUGIN_DIR"), m_manifest.dir);
+        m_proc->setProcessEnvironment(env);
+    }
 
     connect(m_proc, &QProcess::started, this, &ProcessHost::onStarted);
     connect(m_proc, &QProcess::finished, this, &ProcessHost::onFinished);
@@ -125,6 +177,7 @@ bool ProcessHost::start(QString *error)
 
     if (!m_proc->waitForStarted(3000)) {
         const QString err = m_proc->errorString();
+        if (m_readyTimer) m_readyTimer->stop();
         setState(PluginState::Failed, err);
         m_log->append(m_manifest.id, QStringLiteral("[内核] 启动失败：%1").arg(err), true);
         if (m_proc) {
@@ -134,6 +187,9 @@ bool ProcessHost::start(QString *error)
         if (error) *error = err;
         return false;
     }
+
+    // 资源边界：把插件进程放进独立 Job（失败只警告，不阻塞启动）
+    attachJob();
 
     if (!rpcMode) {
         // 无控制台环境下必须给 EOF，否则交互式插件会永远卡在 getline
@@ -156,6 +212,14 @@ bool ProcessHost::start(QString *error)
                 });
         connect(m_rpc, &RpcChannel::request, this,
                 [this](const QString &method, const QJsonValue &id, const QJsonObject &params) {
+                    if (method == QLatin1String(methods::kPluginHello)) {
+                        // 文档与示例的握手是带 id 的请求：同样接受并回 result，
+                        // 不能让它落到 RpcDispatcher 里报「未知方法」
+                        if (handleHello(params) && m_rpc) {
+                            m_rpc->sendResult(id, QJsonObject{ { QStringLiteral("ok"), true } });
+                        }
+                        return;
+                    }
                     emit rpcRequest(method, id, params);
                 });
         connect(m_rpc, &RpcChannel::nonJsonLine, this, [this](const QString &line) {
@@ -190,6 +254,13 @@ void ProcessHost::stop()
         return;
     }
 
+    // 记录「用户请求停止」：之后的 onFinished 一律走 Stopped、绝不自动重启
+    m_userStopRequested = true;
+
+    // 握手未完成就点停止：必须停掉握手超时定时器，否则它会把状态从
+    // Stopping 覆写成 Failed/Legacy，让 onFinished 误判为崩溃并自动重启
+    if (m_readyTimer) m_readyTimer->stop();
+
     // 先给 rpc 插件一个优雅退出的机会
     if (m_rpc && m_state == PluginState::Ready) {
         QJsonObject params;
@@ -209,10 +280,80 @@ void ProcessHost::stop()
 
 void ProcessHost::killNow()
 {
+    m_userStopRequested = true;
+    killProcessOnly();
+}
+
+void ProcessHost::killProcessOnly()
+{
+    if (m_readyTimer) m_readyTimer->stop();
     if (isRunning()) {
         m_proc->kill();
-        m_proc->waitForFinished(2000);
+        m_proc->waitForFinished(300);
     }
+    releaseJob();
+}
+
+void ProcessHost::terminateUnresponsive()
+{
+    if (!isRunning()) return;
+    m_log->append(m_manifest.id,
+                  QStringLiteral("[内核] host.ping 连续无响应，判定失联，终止进程并重启"),
+                  true);
+    m_userStopRequested = false;
+    setState(PluginState::Crashed, QStringLiteral("失联（host.ping 无响应）"));
+    killProcessOnly();
+}
+
+void ProcessHost::attachJob()
+{
+#ifdef Q_OS_WIN
+    releaseJob();
+    if (!m_proc) return;
+    const qint64 pid = m_proc->processId();
+    if (pid <= 0) return;
+
+    HANDLE job = createPluginJob();
+    if (!job) {
+        m_log->append(m_manifest.id,
+                      QStringLiteral("[内核] Job Object 创建失败（跳过资源上限/孤儿回收）"), true);
+        return;
+    }
+
+    HANDLE proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE,
+                              static_cast<DWORD>(pid));
+    if (!proc) {
+        CloseHandle(job);
+        m_log->append(m_manifest.id, QStringLiteral("[内核] 无法打开插件进程句柄（跳过 Job 绑定）"),
+                      true);
+        return;
+    }
+
+    const BOOL ok = AssignProcessToJobObject(job, proc);
+    CloseHandle(proc);
+    if (!ok) {
+        const DWORD err = GetLastError();
+        CloseHandle(job);
+        m_log->append(m_manifest.id,
+                      QStringLiteral("[内核] 无法加入 Job Object（可能受沙箱/嵌套作业限制，跳过）：%1")
+                          .arg(err),
+                      true);
+        return;
+    }
+    m_job = job;
+#else
+    // 非 Windows 平台暂无等价资源边界
+#endif
+}
+
+void ProcessHost::releaseJob()
+{
+#ifdef Q_OS_WIN
+    if (m_job) {
+        CloseHandle(static_cast<HANDLE>(m_job));
+        m_job = nullptr;
+    }
+#endif
 }
 
 void ProcessHost::onStarted()
@@ -225,8 +366,11 @@ void ProcessHost::onStarted()
 
 void ProcessHost::onFinished(int exitCode, QProcess::ExitStatus status)
 {
-    // 区分三种退出：用户主动停止 / 正常结束（exit 0）/ 异常
+    // 退出语义只看两件事：用户是否请求停止、是否已进入终态（Failed/Crashed）
+    const bool wasUserStop = m_userStopRequested;
     const bool wasStopping = (m_state == PluginState::Stopping);
+    const bool wasFailed = (m_state == PluginState::Failed);
+    const bool wasCrashed = (m_state == PluginState::Crashed);
     const bool cleanExit = (status == QProcess::NormalExit && exitCode == 0);
 
     const QString detail = (status == QProcess::CrashExit)
@@ -239,6 +383,7 @@ void ProcessHost::onFinished(int exitCode, QProcess::ExitStatus status)
         m_rpc->deleteLater();
         m_rpc = nullptr;
     }
+    releaseJob();
     if (m_proc) {
         m_proc->deleteLater();
         m_proc = nullptr;
@@ -246,9 +391,22 @@ void ProcessHost::onFinished(int exitCode, QProcess::ExitStatus status)
 
     m_log->append(m_manifest.id,
                   QStringLiteral("[内核] %1").arg(detail),
-                  !cleanExit && !wasStopping);
+                  !cleanExit && !wasUserStop && !wasStopping && !wasFailed);
 
-    if (wasStopping || cleanExit) {
+    if (wasUserStop || wasStopping) {
+        setState(PluginState::Stopped, detail);
+        return;
+    }
+    if (wasFailed) {
+        // 终态失败（如握手超时、写入积压）：保持 Failed，不自动重启
+        return;
+    }
+    if (wasCrashed) {
+        // 失联路径已标 Crashed：直接走重启/熔断
+        scheduleRestart();
+        return;
+    }
+    if (cleanExit) {
         setState(PluginState::Stopped, detail);
         return;
     }
@@ -261,6 +419,7 @@ void ProcessHost::onErrorOccurred(QProcess::ProcessError error)
 {
     if (error == QProcess::FailedToStart) {
         const QString msg = m_proc ? m_proc->errorString() : QStringLiteral("启动失败");
+        if (m_readyTimer) m_readyTimer->stop();
         m_log->append(m_manifest.id, QStringLiteral("[内核] %1").arg(msg), true);
         setState(PluginState::Failed, msg);
     }
@@ -285,13 +444,17 @@ void ProcessHost::onStderrReady()
 
 void ProcessHost::onReadyTimeout()
 {
+    // 只对「正在启动/握手」的进程生效；Stopping/终态一律不动
+    if (m_state != PluginState::Starting && m_state != PluginState::Handshaking) return;
+
     if (m_manifest.stdio == StdioMode::Rpc) {
-        // 声明了 rpc 却一直不握手：进程留着只会占资源，明确熔断
+        // 声明了 rpc 却一直不握手：进程留着只会占资源，标终态失败并终止
         m_log->append(m_manifest.id,
                       QStringLiteral("[内核] %1 ms 内未收到 plugin.hello，已终止")
                           .arg(m_manifest.readyTimeoutMs), true);
         setState(PluginState::Failed, QStringLiteral("握手超时"));
-        killNow();
+        // 用 killProcessOnly（不是 killNow）：终态 Failed 由 onFinished 保持、不重启
+        killProcessOnly();
         return;
     }
 
@@ -299,11 +462,44 @@ void ProcessHost::onReadyTimeout()
     setState(PluginState::Legacy, QStringLiteral("未握手（legacy 插件，无 RPC 通道）"));
 }
 
-void ProcessHost::handleHello(const QJsonObject &params)
+bool ProcessHost::handleHello(const QJsonObject &params)
 {
+    // 只接受一次握手：仅 Starting/Handshaking 状态下有效，重复 hello 一律忽略
+    if (m_state != PluginState::Starting && m_state != PluginState::Handshaking) {
+        m_log->append(m_manifest.id, QStringLiteral("[内核] 重复的 plugin.hello，已忽略"));
+        return false;
+    }
+
+    const QJsonValue verVal = params.value(QStringLiteral("apiVersion"));
+    const int ver = verVal.isDouble() ? verVal.toInt() : (verVal.isUndefined() ? kApiVersion : -1);
+    if (ver != kApiVersion) {
+        m_log->append(m_manifest.id,
+                      QStringLiteral("[内核] 握手被拒绝：apiVersion=%1（内核要求 %2）")
+                          .arg(verVal.toVariant().toString())
+                          .arg(kApiVersion),
+                      true);
+        if (m_readyTimer) m_readyTimer->stop();
+        setState(PluginState::Failed, QStringLiteral("握手被拒绝：apiVersion 不兼容"));
+        killProcessOnly();
+        return false;
+    }
+
+    const QString pluginId = params.value(QStringLiteral("pluginId")).toString();
+    if (!pluginId.isEmpty() && pluginId != m_manifest.id) {
+        m_log->append(m_manifest.id,
+                      QStringLiteral("[内核] 握手被拒绝：插件回报的 pluginId「%1」与清单不符")
+                          .arg(pluginId),
+                      true);
+        if (m_readyTimer) m_readyTimer->stop();
+        setState(PluginState::Failed, QStringLiteral("握手被拒绝：pluginId 不匹配"));
+        killProcessOnly();
+        return false;
+    }
+
     if (m_readyTimer) m_readyTimer->stop();
     setState(PluginState::Ready, QStringLiteral("握手成功"));
     emit handshaked(params);
+    return true;
 }
 
 void ProcessHost::scheduleRestart()
@@ -345,6 +541,18 @@ void ProcessHost::scheduleRestart()
 void ProcessHost::writeLine(const QByteArray &line)
 {
     if (!m_proc || m_proc->state() != QProcess::Running) return;
+
+    // 挂死的插件不读 stdio：写入积压超过上限说明它已失联，标终态失败并终止
+    if (m_proc->bytesToWrite() > kMaxPendingWriteBytes) {
+        m_log->append(m_manifest.id,
+                      QStringLiteral("[内核] 写入积压超过 %1 字节，插件无响应，终止进程")
+                          .arg(kMaxPendingWriteBytes),
+                      true);
+        setState(PluginState::Failed, QStringLiteral("写入积压（插件无响应）"));
+        killProcessOnly();
+        return;
+    }
+
     m_proc->write(line);
     m_proc->write("\n");
 }

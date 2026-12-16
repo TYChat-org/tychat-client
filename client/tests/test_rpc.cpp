@@ -5,8 +5,11 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStandardPaths>
+#include <QThread>
 #include <QTimer>
 
 #include <cstdio>
@@ -759,6 +762,200 @@ static void testCrashLoopCircuitBreaker()
     QDir(base).removeRecursively();
 }
 
+static bool waitForState(ProcessHost &host, PluginState wanted, int timeoutMs)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < timeoutMs) {
+        if (host.state() == wanted) return true;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(10);
+    }
+    return host.state() == wanted;
+}
+
+/** 评审复现：启动后握手完成前点「停止」，不得被超时改写成 Crashed 并自动重启 */
+static void testStopBeforeReadyNoRestart()
+{
+    if (!canSpawnProcess()) return;
+    if (!QFileInfo::exists(QStringLiteral("C:/Windows/System32/cmd.exe"))) return;
+
+    PluginLog log;
+    Manifest m = makeCmdManifest({QStringLiteral("/c"), QStringLiteral("ping -n 20 127.0.0.1 > nul")}, 2);
+    m.stdio = StdioMode::Rpc;
+    m.readyTimeoutMs = 200;
+
+    ProcessHost host(m, &log);
+    bool sawCrashed = false;
+    QObject::connect(&host, &ProcessHost::stateChanged, [&](PluginState s, const QString &) {
+        if (s == PluginState::Crashed) sawCrashed = true;
+    });
+
+    QString err;
+    CHECK(host.start(&err));
+    host.stop(); // 握手还没发生就点停止
+
+    PluginState finalState = PluginState::Armed;
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 8000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        const PluginState s = host.state();
+        if (s == PluginState::Stopped || s == PluginState::Failed
+            || s == PluginState::Crashed) {
+            finalState = s;
+            break;
+        }
+    }
+
+    CHECK_EQ(finalState, PluginState::Stopped);
+    CHECK(!sawCrashed);
+
+    bool restarted = false;
+    for (const QString &line : log.lines(QStringLiteral("cmdtest"))) {
+        if (line.contains(QStringLiteral("自动重启"))) restarted = true;
+    }
+    CHECK(!restarted);
+}
+
+/** 评审复现：RPC 握手超时 → 终态 Failed，不得被改写成 Crashed 或进入自动重启 */
+static void testHandshakeTimeoutStaysFailed()
+{
+    if (!canSpawnProcess()) return;
+    if (!QFileInfo::exists(QStringLiteral("C:/Windows/System32/cmd.exe"))) return;
+
+    PluginLog log;
+    Manifest m = makeCmdManifest({QStringLiteral("/c"), QStringLiteral("ping -n 20 127.0.0.1 > nul")}, 2);
+    m.stdio = StdioMode::Rpc;
+    m.readyTimeoutMs = 150;
+
+    ProcessHost host(m, &log);
+    int crashedCount = 0;
+    QObject::connect(&host, &ProcessHost::stateChanged, [&](PluginState s, const QString &) {
+        if (s == PluginState::Crashed) ++crashedCount;
+    });
+
+    QString err;
+    CHECK(host.start(&err));
+    CHECK(waitForState(host, PluginState::Failed, 3000));
+
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 700) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(10);
+    }
+
+    CHECK_EQ(host.state(), PluginState::Failed);
+    CHECK_EQ(crashedCount, 0);
+
+    bool restarted = false;
+    for (const QString &line : log.lines(QStringLiteral("cmdtest"))) {
+        if (line.contains(QStringLiteral("自动重启"))) restarted = true;
+    }
+    CHECK(!restarted);
+}
+
+/** host.ping 连续无响应达到阈值后：失联 → Crashed（并进入重启/熔断流程） */
+static void testUnresponsiveGoesToCrashed()
+{
+    if (!canSpawnProcess()) return;
+    if (!QFileInfo::exists(QStringLiteral("C:/Windows/System32/cmd.exe"))) return;
+
+    PluginLog log;
+    Manifest m = makeCmdManifest({QStringLiteral("/c"), QStringLiteral("ping -n 20 127.0.0.1 > nul")}, 0);
+    ProcessHost host(m, &log);
+
+    QString err;
+    CHECK(host.start(&err));
+    CHECK(host.isRunning());
+
+    host.terminateUnresponsive();
+    CHECK(waitForState(host, PluginState::Crashed, 2000));
+    CHECK_EQ(host.state(), PluginState::Crashed);
+
+    bool sawLost = false;
+    for (const QString &line : log.lines(QStringLiteral("cmdtest"))) {
+        if (line.contains(QStringLiteral("失联"))) sawLost = true;
+    }
+    CHECK(sawLost);
+}
+
+/**
+ * 握手校验：
+ *   1) 文档/示例写法（带 id 的请求 plugin.hello）也能完成握手，重复 hello 被忽略
+ *   2) apiVersion 不兼容的握手被拒绝 → Failed
+ */
+static void testHelloRequestHandshake()
+{
+    if (!canSpawnProcess()) return;
+
+    const QString nodeExe = QStandardPaths::findExecutable(QStringLiteral("node"));
+    if (nodeExe.isEmpty()) {
+        std::printf("[rpc] 跳过 hello 请求握手测试（node 不可用）\n");
+        return;
+    }
+
+    const QString tmpDir = QDir(QCoreApplication::applicationDirPath())
+                               .absoluteFilePath(QStringLiteral("../../tmp"));
+    QDir().mkpath(tmpDir);
+    const QString scriptPath = QDir(tmpDir).absoluteFilePath(QStringLiteral("xpr-hello-test.cjs"));
+    QFile f(scriptPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+    f.write(R"JS(
+const apiVersion = Number(process.argv[2] || 1);
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+// 握手的文档/示例写法：带 id 的请求
+send({ jsonrpc: '2.0', id: 'hello', method: 'plugin.hello', params: { apiVersion, pluginVersion: '1.0.0' } });
+// 重复握手应被忽略
+setTimeout(() => send({ jsonrpc: '2.0', id: 'hello2', method: 'plugin.hello', params: { apiVersion: 1 } }), 80);
+setTimeout(() => process.exit(0), 350);
+)JS");
+    f.close();
+
+    const QFileInfo nodeInfo(nodeExe);
+    auto makeHelloManifest = [&](const QString &id, const QString &apiVersion) {
+        Manifest m;
+        m.id = id;
+        m.name = id;
+        m.version = QStringLiteral("1.0.0");
+        m.valid = true;
+        m.runtimeType = RuntimeType::Process;
+        m.stdio = StdioMode::Rpc;
+        m.dir = nodeInfo.absolutePath();
+        m.entry = nodeInfo.fileName();
+        m.args = { scriptPath, apiVersion };
+        m.readyTimeoutMs = 1500;
+        m.restartMaxAttempts = 0;
+        return m;
+    };
+
+    {
+        PluginLog log;
+        ProcessHost host(makeHelloManifest(QStringLiteral("hellotest"), QStringLiteral("1")), &log);
+        int readyCount = 0;
+        QObject::connect(&host, &ProcessHost::stateChanged, [&](PluginState s, const QString &) {
+            if (s == PluginState::Ready) ++readyCount;
+        });
+
+        QString err;
+        CHECK(host.start(&err));
+        CHECK(waitForState(host, PluginState::Ready, 3000));
+        CHECK_EQ(readyCount, 1);
+        CHECK(waitForState(host, PluginState::Stopped, 3000));
+        CHECK_EQ(readyCount, 1); // 重复 hello 没有再次触发 Ready
+    }
+
+    {
+        PluginLog log;
+        ProcessHost host(makeHelloManifest(QStringLiteral("hellobad"), QStringLiteral("2")), &log);
+        QString err;
+        CHECK(host.start(&err));
+        CHECK(waitForState(host, PluginState::Failed, 3000));
+        CHECK_EQ(host.state(), PluginState::Failed);
+    }
+}
+
 int runRpcTests()
 {
     printSpawnDiagnostics();
@@ -782,6 +979,10 @@ int runRpcTests()
     testProcessCleanExit();
     testProcessNonZeroExitIsCrash();
     testProcessKillNow();
+    testStopBeforeReadyNoRestart();
+    testHandshakeTimeoutStaysFailed();
+    testUnresponsiveGoesToCrashed();
+    testHelloRequestHandshake();
     testPingpongEndToEnd();
     testSdkPluginEndToEnd();
     testPipelineInvokeEndToEnd();

@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -22,6 +23,22 @@ void appendLog(PluginLog *log, const QString &pluginId, const QString &line, boo
     if (log) log->append(pluginId, line, isError);
 }
 
+/**
+ * 配置/存储 key 合法性：1–128 个 ASCII 字母/数字/._:-。
+ * 不允许路径分隔符、空格等，避免 key 被拼进 QSettings 路径或存储对象时产生歧义。
+ */
+bool isValidKey(const QString &key)
+{
+    if (key.isEmpty() || key.size() > 128) return false;
+    for (const QChar &c : key) {
+        const ushort u = c.unicode();
+        const bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9')
+                        || u == '.' || u == '_' || u == '-' || u == ':';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 } // namespace
 
 RpcDispatcher::RpcDispatcher(QObject *parent)
@@ -37,7 +54,9 @@ bool RpcDispatcher::checkPermission(const QString &pluginId, const QString &perm
     if (!m_trust) {
         appendLog(m_log, pluginId,
                   QStringLiteral("[权限] 拒绝 %1：内核未注入信任存储").arg(method), true);
-        channel->sendError(id, errors::kPermissionDenied, QStringLiteral("内核未就绪"));
+        QJsonObject data;
+        data.insert(QStringLiteral("required"), permission);
+        channel->sendError(id, errors::kPermissionDenied, QStringLiteral("内核未就绪"), data);
         return false;
     }
 
@@ -49,8 +68,10 @@ bool RpcDispatcher::checkPermission(const QString &pluginId, const QString &perm
         appendLog(m_log, pluginId,
                   QStringLiteral("[权限] 拒绝 %1：插件未被信任（清单未确认或已变更）").arg(method),
                   true);
+        QJsonObject data;
+        data.insert(QStringLiteral("required"), permission);
         channel->sendError(id, errors::kPermissionDenied,
-                           QStringLiteral("插件未被信任：请先在插件面板确认该插件的权限"));
+                           QStringLiteral("插件未被信任：请先在插件面板确认该插件的权限"), data);
         return false;
     }
 
@@ -59,8 +80,10 @@ bool RpcDispatcher::checkPermission(const QString &pluginId, const QString &perm
         emit permissionNoted(pluginId, permission);
         appendLog(m_log, pluginId,
                   QStringLiteral("[权限] 拒绝 %1：未授予 %2").arg(method, permission), true);
+        QJsonObject data;
+        data.insert(QStringLiteral("required"), permission);
         channel->sendError(id, errors::kPermissionDenied,
-                           QStringLiteral("未被授予权限：%1").arg(permission));
+                           QStringLiteral("未被授予权限：%1").arg(permission), data);
         return false;
     }
 
@@ -202,8 +225,9 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
     // ---- host.config.get / set ----
     if (method == QLatin1String(methods::kHostConfigGet)) {
         const QString key = params.value(QStringLiteral("key")).toString();
-        if (key.isEmpty()) {
-            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 key"));
+        if (!isValidKey(key)) {
+            channel->sendError(id, errors::kInvalidParams,
+                               QStringLiteral("key 非法（仅允许 1–128 个字母数字 . _ - :）"));
             return;
         }
         QSettings s;
@@ -216,8 +240,9 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
 
     if (method == QLatin1String(methods::kHostConfigSet)) {
         const QString key = params.value(QStringLiteral("key")).toString();
-        if (key.isEmpty()) {
-            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 key"));
+        if (!isValidKey(key)) {
+            channel->sendError(id, errors::kInvalidParams,
+                               QStringLiteral("key 非法（仅允许 1–128 个字母数字 . _ - :）"));
             return;
         }
         QSettings s;
@@ -238,8 +263,9 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
         }
 
         const QString key = params.value(QStringLiteral("key")).toString();
-        if (key.isEmpty()) {
-            channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 key"));
+        if (!isValidKey(key)) {
+            channel->sendError(id, errors::kInvalidParams,
+                               QStringLiteral("key 非法（仅允许 1–128 个字母数字 . _ - :）"));
             return;
         }
 
@@ -263,13 +289,17 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
 
         store.insert(key, params.value(QStringLiteral("value")));
         QDir().mkpath(QFileInfo(path).absolutePath());
-        QFile f(path);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        // 原子写：临时文件 + 提交，避免写到一半截断损坏插件存储
+        QSaveFile f(path);
+        if (!f.open(QIODevice::WriteOnly)) {
             channel->sendError(id, errors::kInvalidState, QStringLiteral("无法写入插件存储"));
             return;
         }
         f.write(QJsonDocument(store).toJson(QJsonDocument::Compact));
-        f.close();
+        if (!f.commit()) {
+            channel->sendError(id, errors::kInvalidState, QStringLiteral("无法写入插件存储"));
+            return;
+        }
         channel->sendResult(id, QJsonObject());
         return;
     }

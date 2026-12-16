@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 
 class QWidget;
 
@@ -20,9 +21,19 @@ QString permissionLabel(const QString &permission);
 QString formatTrustPrompt(const PluginInfo &plugin, const QString &currentHash, bool changed);
 
 /**
- * 弹确认框；返回 true 表示用户同意信任并继续。
+ * 弹确认框（逐项勾选权限）；返回 true 表示用户同意信任并继续。
  *
+ * @param selectedPermissions 非空时：返回用户勾选的权限列表（未勾选的不授予）
+ * @param preselected         非空时：按这份列表预勾选（修改授权场景）；
+ *                            为空则默认勾选除 chat.sendAsUser 外的全部权限
  * @param parent 可为空（测试/无界面场景）
+ */
+bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString &currentHash,
+                        bool changed, QStringList *selectedPermissions,
+                        const QStringList *preselected = nullptr);
+
+/**
+ * 兼容旧调用：不带勾选结果（默认权限选择，确认框仍会显示勾选列表）。
  */
 bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString &currentHash,
                         bool changed);

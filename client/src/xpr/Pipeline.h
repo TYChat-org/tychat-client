@@ -2,6 +2,7 @@
 
 #include <QJsonObject>
 #include <QObject>
+#include <QQueue>
 #include <QString>
 #include <QStringList>
 
@@ -14,13 +15,16 @@ namespace xpr {
 /**
  * 消息管道：按优先级顺序询问参与插件，合并结果。
  *
- * 设计要点（对应评审 P0-4）：
+ * 设计要点：
  *   - 管道是「同步语义」：一条消息必须等所有中间件处理完才继续。
- *   - 但参与者是**独立进程**，跨进程同步往返不可能做到 16 ms，
- *     所以实现上给一个总预算（调用方指定，outbound 用 120 ms），
+ *   - 参与者是**独立进程**，跨进程往返不可能做到毫秒级，所以实现上给
+ *     单插件 80 ms（Kernel 侧）与调用方指定的总预算（outbound 用 120 ms），
  *     超时按 `pass` 放行——宁可放过一条消息，也不能卡住发送。
  *   - 任一插件返回 `drop` 立即终止；`replace` 替换消息后继续问下一个。
  *   - 超时后到达的回包一律忽略（用 finished 标记守住）。
+ *   - **并发请求进入有界 FIFO 队列（上限 4）**；队列满时立即回
+ *     `busy=true`（明确拒绝），不再静默按 pass 放行。
+ *   - （当前未实现「超时计数/熔断」——文档已同步为实际行为。）
  *
  * 参与者与调用方式由外部注入，因此本类可以脱离进程/内核单测。
  */
@@ -48,6 +52,8 @@ public:
         QJsonObject message;
         QString decidedBy; // 做出最终决定的插件（空表示没人处理）
         bool timedOut = false;
+        /** 队列已满被拒绝（调用方应提示用户稍后重试，不应发送） */
+        bool busy = false;
     };
 
     /** 返回该阶段按优先级排好序的参与插件 id */
@@ -73,9 +79,25 @@ public:
 
     bool isBusy() const { return m_running; }
 
+    /** 队列里等待的请求数（诊断用） */
+    int pendingCount() const { return m_pending.size(); }
+
+    /** 并发等待队列上限：满则立刻回 busy=true */
+    static constexpr int kMaxPending = 4;
+
     static QString stageName(Stage stage);
 
 private:
+    struct Request
+    {
+        Stage stage = Stage::Outbound;
+        QJsonObject message;
+        int budgetMs = 0;
+        std::function<void(const Result &)> done;
+    };
+
+    void startRequest(Stage stage, const QJsonObject &message, int budgetMs,
+                      std::function<void(const Result &)> done);
     void finish(const Result &result);
     void step();
 
@@ -90,6 +112,8 @@ private:
     int m_index = 0;
     Result m_result;
     std::function<void(const Result &)> m_done;
+
+    QQueue<Request> m_pending;
 };
 
 } // namespace xpr

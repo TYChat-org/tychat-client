@@ -97,7 +97,7 @@ struct PluginInfo
  * 从而保证「重构前后行为一致」。真实逻辑在 xpr/ 下：
  *   扫描 → 解析 → 校验 → 兼容映射 见 xpr::Kernel + ManifestValidator。
  *
- * 门面会随迁移逐阶段收缩，M5 删除。
+ * 历史上规划的「M5 删除门面」未执行；当前仍作为 UI 与内核之间的稳定门面。
  */
 class PluginManager : public QObject
 {
@@ -189,6 +189,9 @@ public:
 
     /** 记录「当前清单已被信任」 */
     void trust(const QString &id);
+
+    /** 只授予 grants 中的权限（逐项勾选 / 修改授权） */
+    void trustWithGrants(const QString &id, const QStringList &grants);
 
     void revokeTrust(const QString &id);
 

@@ -1,5 +1,6 @@
 #include "ui/PluginManagerPanel.h"
 
+#include "core/PluginPackage.h"
 #include "ui/PluginTrust.h"
 
 #include <QApplication>
@@ -100,9 +101,13 @@ void PluginManagerPanel::buildUi()
     m_startBtn = new QPushButton(QStringLiteral("启动"), this);
     m_stopBtn = new QPushButton(QStringLiteral("停止"), this);
     m_restartBtn = new QPushButton(QStringLiteral("重启"), this);
+    m_trustBtn = new QPushButton(QStringLiteral("授权管理…"), this);
+    m_revokeBtn = new QPushButton(QStringLiteral("撤销信任"), this);
     runRow->addWidget(m_startBtn);
     runRow->addWidget(m_stopBtn);
     runRow->addWidget(m_restartBtn);
+    runRow->addWidget(m_trustBtn);
+    runRow->addWidget(m_revokeBtn);
     runRow->addStretch();
     root->addLayout(runRow);
 
@@ -121,10 +126,13 @@ void PluginManagerPanel::buildUi()
 
     auto *btnRow2 = new QHBoxLayout();
     m_installBtn = new QPushButton(QStringLiteral("安装插件…"), this);
+    m_installDirBtn = new QPushButton(QStringLiteral("从目录…"), this);
+    m_installDirBtn->setToolTip(QStringLiteral("从解压好的插件目录安装（旧方式）"));
     m_openBtn = new QPushButton(QStringLiteral("打开目录"), this);
     m_deleteBtn = new QPushButton(QStringLiteral("删除"), this);
     m_deleteBtn->setStyleSheet(QStringLiteral("color:#c0392b;"));
     btnRow2->addWidget(m_installBtn);
+    btnRow2->addWidget(m_installDirBtn);
     btnRow2->addWidget(m_openBtn);
     btnRow2->addWidget(m_deleteBtn);
     btnRow2->addStretch();
@@ -153,10 +161,13 @@ void PluginManagerPanel::buildUi()
     connect(m_restoreBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestore);
     connect(m_deleteBtn, &QPushButton::clicked, this, &PluginManagerPanel::onDelete);
     connect(m_openBtn, &QPushButton::clicked, this, &PluginManagerPanel::onOpenDir);
-    connect(m_installBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstall);
+    connect(m_installBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstallFile);
+    connect(m_installDirBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstall);
     connect(m_startBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStart);
     connect(m_stopBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStop);
     connect(m_restartBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestart);
+    connect(m_trustBtn, &QPushButton::clicked, this, &PluginManagerPanel::onManageTrust);
+    connect(m_revokeBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRevokeTrust);
     connect(m_table, &QTableWidget::itemSelectionChanged, this, &PluginManagerPanel::onSelectionChanged);
 
     updateButtons();
@@ -331,14 +342,15 @@ void PluginManagerPanel::onStart()
     const PluginInfo info = m_mgr->findById(currentPluginId());
     if (!info.valid) return;
 
-    // M4.5：首次启用（或清单变更）必须由用户确认权限
+    // M4.5：首次启用（或清单变更）必须由用户确认权限（逐项勾选，未勾选的不授予）
     const xpr::TrustInfo trust = m_mgr->trustInfo(info.id);
     if (trust.needsConfirm()) {
-        if (!confirmPluginTrust(this, info, trust.currentHash, trust.changed())) {
+        QStringList selected;
+        if (!confirmPluginTrust(this, info, trust.currentHash, trust.changed(), &selected)) {
             m_hint->setText(QStringLiteral("已取消启动：插件未被信任"));
             return;
         }
-        m_mgr->trust(info.id);
+        m_mgr->trustWithGrants(info.id, selected);
     }
 
     QString err;
@@ -348,6 +360,35 @@ void PluginManagerPanel::onStart()
     }
     // 启动是异步的：真正的结果由 pluginStateChanged 回填，
     // 这里不能断言「已启动」，否则崩溃时用户会被误导。
+    updateButtons();
+}
+
+void PluginManagerPanel::onManageTrust()
+{
+    const PluginInfo info = m_mgr->findById(currentPluginId());
+    if (!info.valid) return;
+
+    const xpr::TrustInfo trust = m_mgr->trustInfo(info.id);
+    const QStringList *pre = trust.trusted() ? &trust.grants : nullptr;
+    QStringList selected;
+    if (!confirmPluginTrust(this, info, trust.currentHash, trust.changed(), &selected, pre)) {
+        m_hint->setText(QStringLiteral("已取消修改授权"));
+        return;
+    }
+    m_mgr->trustWithGrants(info.id, selected);
+    m_hint->setText(QStringLiteral("已更新授权：%1 项（%2）")
+                        .arg(selected.size())
+                        .arg(selected.isEmpty() ? QStringLiteral("未授予任何权限")
+                                                : selected.join(QStringLiteral(", "))));
+    updateButtons();
+}
+
+void PluginManagerPanel::onRevokeTrust()
+{
+    const QString id = currentPluginId();
+    if (id.isEmpty()) return;
+    m_mgr->revokeTrust(id);
+    m_hint->setText(QStringLiteral("已撤销信任：下次启动会重新要求确认权限"));
     updateButtons();
 }
 
@@ -447,10 +488,14 @@ void PluginManagerPanel::updateButtons()
     m_deleteBtn->setEnabled(hasSel && !builtin);
     m_openBtn->setEnabled(true);
     m_installBtn->setEnabled(true);
+    m_installDirBtn->setEnabled(true);
 
     m_startBtn->setEnabled(runnable && !running);
     m_stopBtn->setEnabled(runnable && running);
     m_restartBtn->setEnabled(runnable);
+    // 授权管理/撤销信任：对非内置、未禁用的插件开放
+    m_trustBtn->setEnabled(hasSel && !builtin && !disabled);
+    m_revokeBtn->setEnabled(hasSel && !builtin && !disabled);
 }
 
 void PluginManagerPanel::onToggle()
@@ -581,6 +626,45 @@ void PluginManagerPanel::onOpenDir()
     const QString target = dir.isEmpty() ? pluginBaseDir() : dir;
     QDir().mkpath(target);
     QDesktopServices::openUrl(QUrl::fromLocalFile(target));
+}
+
+void PluginManagerPanel::onInstallFile()
+{
+    const QString file = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择 .xprplugin 插件包"), QString(),
+        QStringLiteral("XPR 插件包 (*.xprplugin);;所有文件 (*)"));
+    if (file.isEmpty()) return;
+
+    PluginPackageHeader hdr;
+    QString err;
+    if (!PluginPackage::readHeader(file, &hdr, &err)) {
+        QMessageBox::warning(this, QStringLiteral("不是有效的插件包"), err);
+        return;
+    }
+
+    const QString id = hdr.pluginId;
+    const QString target = pluginBaseDir() + QLatin1Char('/') + id;
+
+    bool overwrite = false;
+    if (QDir(target).exists()) {
+        if (QMessageBox::question(this, QStringLiteral("已存在"),
+                                  QStringLiteral("插件 %1 已存在，覆盖安装吗？").arg(id))
+            != QMessageBox::Yes) {
+            return;
+        }
+        overwrite = true;
+    }
+
+    QString installed;
+    if (!PluginPackage::install(file, pluginBaseDir(), overwrite, &installed, &err)) {
+        QMessageBox::warning(this, QStringLiteral("安装失败"), err);
+        return;
+    }
+
+    refresh();
+    m_hint->setText(QStringLiteral("已安装插件：%1（%2 %3），重启主程序后生效。")
+                        .arg(hdr.pluginName.isEmpty() ? installed : hdr.pluginName, installed,
+                             hdr.pluginVersion));
 }
 
 void PluginManagerPanel::onInstall()

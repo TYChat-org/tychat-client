@@ -18,6 +18,7 @@
 #include <windows.h>
 #include <shlobj.h>
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -365,6 +366,229 @@ bool writeState(const std::wstring &path, DWORD pid, const HubConfig &c, int por
     return writeFileUtf8(path, json);
 }
 
+// ---------------------------------------------------------------------------
+// XPR 插件 RPC 模式
+//
+// 客户端内核以 stdio NDJSON JSON-RPC 驱动本程序（XPR_STDIO=rpc）：
+//   - stdout 只能写协议帧（JSON 行）；人类日志走 stderr（内核收进插件面板）
+//   - 启动后立刻发 plugin.hello 握手，并拉起 node + server/hub.js
+//     （子进程输出改写进 settings/hub.log，避免污染协议流）
+//   - 响应 host.ping / host.pipeline.invoke（一律 pass）/ host.shutdown
+//   - 官方 Hub 暂不转发客户端事件；首次配置请在「服务端」菜单以控制台模式先运行一次
+// ---------------------------------------------------------------------------
+
+void rpcOut(const std::string &line)
+{
+    std::fputs(line.c_str(), stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+
+void rpcLog(const std::string &message)
+{
+    std::fputs(("[xpr-hub] " + message + "\n").c_str(), stderr);
+    std::fflush(stderr);
+}
+
+std::string rpcStringField(const std::string &line, const char *key)
+{
+    const std::string pat = std::string("\"") + key + "\"";
+    size_t p = line.find(pat);
+    if (p == std::string::npos) return std::string();
+    p = line.find(':', p + pat.size());
+    if (p == std::string::npos) return std::string();
+    ++p;
+    while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+    if (p >= line.size() || line[p] != '"') return std::string();
+    ++p;
+    std::string out;
+    while (p < line.size() && line[p] != '"') {
+        if (line[p] == '\\' && p + 1 < line.size()) {
+            ++p;
+            out.push_back(line[p]);
+        } else {
+            out.push_back(line[p]);
+        }
+        ++p;
+    }
+    return out;
+}
+
+std::string rpcIdToken(const std::string &line)
+{
+    const std::string pat = "\"id\"";
+    size_t p = line.find(pat);
+    if (p == std::string::npos) return std::string(); // 通知没有 id
+    p = line.find(':', p + pat.size());
+    if (p == std::string::npos) return std::string();
+    ++p;
+    while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+    if (p >= line.size()) return std::string();
+    if (line[p] == '"') {
+        size_t e = p + 1;
+        while (e < line.size() && line[e] != '"') {
+            if (line[e] == '\\') ++e;
+            ++e;
+        }
+        if (e >= line.size()) return std::string();
+        return line.substr(p, e - p + 1);
+    }
+    size_t e = p;
+    while (e < line.size()
+           && (std::isdigit(static_cast<unsigned char>(line[e])) || line[e] == '-')) {
+        ++e;
+    }
+    return line.substr(p, e - p);
+}
+
+int runRpcMode(const std::wstring &nodeExe, const std::wstring &hubJs)
+{
+    rpcLog("RPC 模式启动（无控制台）");
+
+    const std::wstring cfgDir = g_exeDir + L"\\settings";
+    ensureDir(cfgDir);
+    const std::wstring cfgPath = cfgDir + L"\\hub.config";
+    const std::wstring statePath = cfgDir + L"\\hub.state";
+    const std::wstring logPath = cfgDir + L"\\hub.log";
+
+    HubConfig cfg = loadConfig(cfgPath);
+    if (!cfg.loaded || cfg.port.empty()) {
+        cfg.name = "TYChat Hub";
+        cfg.port = "8418";
+        cfg.invite = randomInvite();
+        cfg.db = narrow(cfgDir + L"\\tychat.db");
+        cfg.isPublic = true;
+        cfg.loaded = true;
+        rpcLog("没有已保存的配置：使用默认端口 8418 与随机邀请码（可在控制台模式重新配置）");
+    }
+
+    const int port = std::atoi(cfg.port.c_str());
+
+    if (!fileExists(nodeExe)) {
+        rpcLog("找不到 node\\node.exe");
+        return 1;
+    }
+    if (!fileExists(hubJs)) {
+        rpcLog("找不到 server\\hub.js");
+        return 1;
+    }
+
+    // 子进程的 stdio 改到 NUL / 日志文件：stdout 必须留给协议帧
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE hNull = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE hLog = CreateFileW(logPath.c_str(), FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hLog == INVALID_HANDLE_VALUE) hLog = hNull;
+
+    std::wstring cmd;
+    cmd += quote(nodeExe);
+    cmd += L" --no-warnings ";
+    cmd += quote(hubJs);
+    cmd += L" --port " + std::to_wstring(port);
+    cmd += L" --invite " + quote(widen(cfg.invite));
+    cmd += L" --name " + quote(widen(cfg.name));
+    cmd += L" --db " + quote(widen(cfg.db));
+    if (!cfg.isPublic) cmd += L" --private true";
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = hNull;
+    si.hStdOutput = hLog;
+    si.hStdError = hLog;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(L'\0');
+
+    const BOOL ok = CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, 0, nullptr,
+                                   g_exeDir.c_str(), &si, &pi);
+    if (hLog != hNull && hLog != INVALID_HANDLE_VALUE) CloseHandle(hLog);
+    if (hNull != INVALID_HANDLE_VALUE) CloseHandle(hNull);
+    if (!ok) {
+        rpcLog("无法启动服务进程，错误码 " + std::to_string(GetLastError()));
+        return 1;
+    }
+    CloseHandle(pi.hThread);
+
+    writeState(statePath, pi.dwProcessId, cfg, port);
+
+    // 握手（带 id 的请求；内核回 host.welcome，本程序无需等待即可继续）
+    rpcOut("{\"jsonrpc\":\"2.0\",\"id\":\"hello\",\"method\":\"plugin.hello\","
+           "\"params\":{\"apiVersion\":1,\"pluginVersion\":\"0.1.0\"}}");
+
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    std::string buffer;
+    bool childExited = false;
+    bool stopRequested = false;
+
+    while (!childExited && !stopRequested) {
+        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+            childExited = true;
+            break;
+        }
+
+        if (WaitForSingleObject(hIn, 150) != WAIT_OBJECT_0) continue;
+
+        char chunk[4096];
+        DWORD n = 0;
+        if (!ReadFile(hIn, chunk, sizeof(chunk), &n, nullptr) || n == 0) {
+            stopRequested = true; // 内核关闭了管道
+            break;
+        }
+        buffer.append(chunk, n);
+
+        size_t nl;
+        while ((nl = buffer.find('\n')) != std::string::npos) {
+            std::string line = buffer.substr(0, nl);
+            buffer.erase(0, nl + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+
+            const std::string method = rpcStringField(line, "method");
+            const std::string idToken = rpcIdToken(line);
+
+            if (method == "host.shutdown") {
+                rpcLog("收到 host.shutdown，停止服务");
+                stopRequested = true;
+                break;
+            }
+            if (method == "host.ping") {
+                if (!idToken.empty()) {
+                    rpcOut("{\"jsonrpc\":\"2.0\",\"id\":" + idToken + ",\"result\":{}}");
+                }
+                continue;
+            }
+            if (method == "host.pipeline.invoke") {
+                if (!idToken.empty()) {
+                    rpcOut("{\"jsonrpc\":\"2.0\",\"id\":" + idToken +
+                           ",\"result\":{\"action\":\"pass\"}}");
+                }
+                continue;
+            }
+            if (method == "host.event" || method == "host.welcome") {
+                continue;
+            }
+            if (!idToken.empty() && !method.empty()) {
+                rpcOut("{\"jsonrpc\":\"2.0\",\"id\":" + idToken +
+                       ",\"error\":{\"code\":-32601,\"message\":\"未实现\"}}");
+            }
+        }
+    }
+
+    if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 0);
+        WaitForSingleObject(pi.hProcess, 2000);
+    }
+    CloseHandle(pi.hProcess);
+    DeleteFileW(statePath.c_str());
+    rpcLog(stopRequested ? "已退出（收到停止请求）" : "已退出");
+    return 0;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -384,6 +608,14 @@ int main()
         wchar_t full[MAX_PATH] = {0};
         if (GetFullPathNameW(g_exeDir.c_str(), MAX_PATH, full, nullptr) > 0) {
             g_exeDir = full;
+        }
+    }
+
+    // XPR 插件 RPC 模式（客户端内核通过 stdio 驱动；无控制台交互）
+    {
+        const char *xprStdio = std::getenv("XPR_STDIO");
+        if (xprStdio && std::string(xprStdio) == "rpc") {
+            return runRpcMode(g_exeDir + L"\\node\\node.exe", g_exeDir + L"\\server\\hub.js");
         }
     }
 

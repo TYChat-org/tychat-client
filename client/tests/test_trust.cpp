@@ -239,12 +239,51 @@ static void testPermissionLabels()
              QStringLiteral("something.custom"));
 }
 
+static void testTrustWithGrants()
+{
+    const QString root = makePluginRoot(QStringLiteral("grants"));
+    QJsonObject m = baseManifest();
+    m.insert(QStringLiteral("permissions"),
+             QJsonArray{ QStringLiteral("chat.read"), QStringLiteral("chat.sendAsUser"),
+                         QStringLiteral("notify") });
+    writeManifest(root, m);
+
+    xpr::Kernel kernel;
+    xpr::MemoryTrustStore store;
+    kernel.setTrustStore(&store);
+    CHECK_EQ(kernel.scan(root), 1);
+
+    // 只授予 chat.read：其余权限不可用（包括默认不勾选的 chat.sendAsUser）
+    kernel.trustWithGrants(QStringLiteral("demo"), { QStringLiteral("chat.read") });
+    CHECK(kernel.trustInfo(QStringLiteral("demo")).trusted());
+    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.read")));
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.sendAsUser")));
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("notify")));
+
+    // 未在清单声明的权限即使调用方传了也不会写入授权
+    kernel.trustWithGrants(QStringLiteral("demo"),
+                           { QStringLiteral("chat.read"), QStringLiteral("fs.write:appdata") });
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("fs.write:appdata")));
+    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.read")));
+
+    // 空列表 = 信任清单但不授予任何权限
+    kernel.trustWithGrants(QStringLiteral("demo"), {});
+    CHECK(kernel.trustInfo(QStringLiteral("demo")).trusted());
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.read")));
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.sendAsUser")));
+
+    // 旧 trust() 仍授予全部声明权限（兼容行为）
+    kernel.trust(QStringLiteral("demo"));
+    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.sendAsUser")));
+}
+
 int runM45Tests()
 {
     testTrustInfoStates();
     testMemoryTrustStore();
     testSettingsTrustStore();
     testKernelTrustFlow();
+    testTrustWithGrants();
     testTrustPromptText();
     testPermissionLabels();
 

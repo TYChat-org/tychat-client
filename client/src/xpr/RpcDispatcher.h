@@ -21,7 +21,7 @@ struct Manifest;
  *   - 校验参数、检查权限、调用 HostCallbacks、回包；
  *   - 不做业务判断（不知道会话是什么），也不知道进程怎么起。
  *
- * 权限策略（M2）：只记录不拦截。未授权调用仍会执行，但会发 permissionNoted，
+ * 权限策略（M4.5 起）：fail-closed 强制拦截。未授权调用不执行，回 -32003（data.required），
  * 供 M4 打开真拦截前观察一个版本周期。
  */
 class RpcDispatcher : public QObject

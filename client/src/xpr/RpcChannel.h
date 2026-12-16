@@ -35,7 +35,8 @@ public:
     static QByteArray encodeRequest(const QJsonValue &id, const QString &method,
                                     const QJsonValue &params = QJsonValue());
     static QByteArray encodeResult(const QJsonValue &id, const QJsonValue &result);
-    static QByteArray encodeError(const QJsonValue &id, int code, const QString &message);
+    static QByteArray encodeError(const QJsonValue &id, int code, const QString &message,
+                                  const QJsonObject &data = QJsonObject());
 
     /**
      * 向插件发请求并登记超时。
@@ -49,7 +50,8 @@ public:
     // ---- 主动发送（内核 → 插件）----
     void sendNotification(const QString &method, const QJsonValue &params = QJsonValue());
     void sendResult(const QJsonValue &id, const QJsonValue &result = QJsonValue());
-    void sendError(const QJsonValue &id, int code, const QString &message);
+    void sendError(const QJsonValue &id, int code, const QString &message,
+                   const QJsonObject &data = QJsonObject());
 
     /** 喂入插件 stdout 的原始字节 */
     void feed(const QByteArray &chunk);

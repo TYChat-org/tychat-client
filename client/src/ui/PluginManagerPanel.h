@@ -41,8 +41,11 @@ private slots:
     void onRestore();
     void onDelete();
     void onOpenDir();
-    void onInstall();
+    void onInstall();       // 从目录安装（旧方式）
+    void onInstallFile();   // 从 .xprplugin 单文件包安装
     void onStart();
+    void onManageTrust();
+    void onRevokeTrust();
     void onStop();
     void onRestart();
     void onPluginStateChanged(const QString &id, xpr::PluginState state, const QString &detail);
@@ -75,11 +78,14 @@ private:
     QPushButton *m_deleteBtn = nullptr;
     QPushButton *m_openBtn = nullptr;
     QPushButton *m_installBtn = nullptr;
+    QPushButton *m_installDirBtn = nullptr;
 
     // ---- 运行控制（M0.5）----
     QPushButton *m_startBtn = nullptr;
     QPushButton *m_stopBtn = nullptr;
     QPushButton *m_restartBtn = nullptr;
+    QPushButton *m_trustBtn = nullptr;
+    QPushButton *m_revokeBtn = nullptr;
 };
 
 } // namespace tychat

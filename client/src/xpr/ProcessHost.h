@@ -44,11 +44,14 @@ public:
     /** 启动进程；返回 true 只表示「启动成功」，不代表已 Ready */
     bool start(QString *error = nullptr);
 
-    /** 优雅停止：host.shutdown → 3 s terminate → 再 2 s kill */
+    /** 优雅停止：host.shutdown → 3 s terminate → 再 2 s kill（不触发自动重启） */
     void stop();
 
-    /** 立即杀死（析构与熔断时用） */
+    /** 立即杀死（不触发自动重启；用于析构/停用/用户显式操作） */
     void killNow();
+
+    /** 插件失联（连续 host.ping 无响应）：标 Crashed 并终止进程，走重启/熔断流程 */
+    void terminateUnresponsive();
 
     RpcChannel *channel() const { return m_rpc; }
 
@@ -75,10 +78,16 @@ private slots:
 
 private:
     void setState(PluginState state, const QString &detail = QString());
-    void handleHello(const QJsonObject &params);
+    bool handleHello(const QJsonObject &params);
     void scheduleRestart();
     void writeLine(const QByteArray &line);
     void pipeToLog(const QByteArray &raw, bool isError);
+
+    /** 只终止进程（不设置"用户请求停止"标志）：终态失败/失联路径用 */
+    void killProcessOnly();
+    /** 把已启动的进程绑定到 Job Object（Windows：KILL_ON_JOB_CLOSE + 内存/进程上限） */
+    void attachJob();
+    void releaseJob();
 
     Manifest m_manifest;
     PluginLog *m_log = nullptr;
@@ -89,6 +98,11 @@ private:
     PluginState m_state = PluginState::Armed;
     int m_restartCount = 0;
     QDateTime m_restartWindowStart;
+
+    /** 用户/宿主显式请求停止：onFinished 据此走 Stopped 且不自动重启 */
+    bool m_userStopRequested = false;
+    /** Windows Job Object 句柄（其他平台为 nullptr） */
+    void *m_job = nullptr;
 };
 
 } // namespace xpr

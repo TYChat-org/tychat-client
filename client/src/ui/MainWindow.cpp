@@ -606,6 +606,16 @@ void MainWindow::refreshPluginMenu()
         if (p.type == QLatin1String("server")) {
             const QString label = QStringLiteral("启动服务端（%1 %2）").arg(p.name, p.version);
             m_serviceMenu->addAction(label, this, [this, p] {
+                // 与菜单/面板入口一致：未信任或清单变更时必须先确认权限
+                const xpr::TrustInfo trust = m_plugins->trustInfo(p.id);
+                if (trust.needsConfirm()) {
+                    QStringList selected;
+                    if (!confirmPluginTrust(this, p, trust.currentHash, trust.changed(), &selected)) {
+                        setStatusText(QStringLiteral("已取消启动：插件未被信任"));
+                        return;
+                    }
+                    m_plugins->trustWithGrants(p.id, selected);
+                }
                 QString err;
                 if (!m_plugins->launch(p, &err)) {
                     QMessageBox::warning(this, QStringLiteral("无法启动"), err);
@@ -668,11 +678,12 @@ void MainWindow::runPluginMenuAction(const PluginInfo &plugin, const PluginMenuI
         // M4.5：首次启用（或清单变更）必须由用户确认权限
         const xpr::TrustInfo trust = m_plugins->trustInfo(plugin.id);
         if (trust.needsConfirm()) {
-            if (!confirmPluginTrust(this, plugin, trust.currentHash, trust.changed())) {
+            QStringList selected;
+            if (!confirmPluginTrust(this, plugin, trust.currentHash, trust.changed(), &selected)) {
                 setStatusText(QStringLiteral("已取消启动：插件未被信任"));
                 return;
             }
-            m_plugins->trust(plugin.id);
+            m_plugins->trustWithGrants(plugin.id, selected);
         }
 
         QString err;
@@ -1237,8 +1248,11 @@ void MainWindow::sendCurrent()
     const QString text = m_input->toPlainText().trimmed();
     if (text.isEmpty()) return;
 
-    // 上一条还在管道里：忽略，避免乱序发送
-    if (m_plugins && m_plugins->pipelineBusy()) return;
+    // 上一条还在插件管道里：明确提示（不再静默吞掉回车），避免乱序/重复发送
+    if (m_plugins && m_pipelineSendPending) {
+        setStatusText(QStringLiteral("上一条消息仍在插件处理中，请稍候…"));
+        return;
+    }
 
     const QString conv = m_currentConv;
 
@@ -1264,8 +1278,16 @@ void MainWindow::sendCurrent()
     message.insert(QStringLiteral("text"), text);
     message.insert(QStringLiteral("senderId"), m_net->userId());
 
+    m_pipelineSendPending = true;
     m_plugins->runPipeline(xpr::Pipeline::Stage::Outbound, message, 120,
                            [this, text, deliver](const QJsonObject &result) {
+                               m_pipelineSendPending = false;
+
+                               if (result.value(QStringLiteral("busy")).toBool()) {
+                                   setStatusText(QStringLiteral("插件繁忙，消息未发送，请稍后重试"));
+                                   return;
+                               }
+
                                const QString action =
                                    result.value(QStringLiteral("action")).toString();
 

@@ -195,6 +195,7 @@ static void testPipelineRejectsConcurrentRun()
     pipeline.setParticipantProvider([](Pipeline::Stage) {
         return QStringList{QStringLiteral("slow")};
     });
+    // 永不回调：模拟插件卡死，让第一条请求一直占着执行位
     pipeline.setInvoker([](const QString &, Pipeline::Stage, const QJsonObject &,
                            std::function<void(const QJsonObject &)>) {});
 
@@ -204,12 +205,30 @@ static void testPipelineRejectsConcurrentRun()
     pipeline.run(Pipeline::Stage::Outbound, QJsonObject(), 500,
                  [&](const Pipeline::Result &) { ++firstCalls; });
 
-    // 第一条还没结束，第二条应当立刻返回且不排队
+    // 新语义：第二条进入有界 FIFO 队列（不再立刻按 pass 回调），等第一条结束后才处理
     pipeline.run(Pipeline::Stage::Outbound, QJsonObject(), 500,
                  [&](const Pipeline::Result &) { ++secondCalls; });
 
-    CHECK_EQ(secondCalls, 1);
+    CHECK_EQ(secondCalls, 0);
     CHECK_EQ(firstCalls, 0);
+    CHECK_EQ(pipeline.pendingCount(), 1);
+
+    // 队列满（上限 kMaxPending）：再多来的请求立即回 busy=true 明确拒绝
+    for (int i = 0; i < Pipeline::kMaxPending; ++i) {
+        pipeline.run(Pipeline::Stage::Outbound, QJsonObject(), 500,
+                     [](const Pipeline::Result &) {});
+    }
+    CHECK_EQ(pipeline.pendingCount(), Pipeline::kMaxPending);
+
+    int busyCalls = 0;
+    bool busyFlag = false;
+    pipeline.run(Pipeline::Stage::Outbound, QJsonObject(), 500,
+                 [&](const Pipeline::Result &r) {
+                     ++busyCalls;
+                     busyFlag = r.busy;
+                 });
+    CHECK_EQ(busyCalls, 1);
+    CHECK(busyFlag);
 }
 
 // ---------------------------------------------------------------------------

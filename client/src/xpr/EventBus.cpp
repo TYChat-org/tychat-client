@@ -59,6 +59,11 @@ void EventBus::publish(const QString &topic, const QJsonObject &payload)
     if (m_queue.size() >= kMaxQueued) {
         m_queue.removeFirst(); // 丢最旧：宁可缺事件，也不让主线程被队列拖住
         ++m_dropped;
+        // 不再静默：首次及每 100 次丢弃记一条 warning
+        if (m_dropped == 1 || m_dropped % 100 == 0) {
+            qWarning("[xpr] EventBus 事件队列已满（上限 %d），丢弃最旧事件；累计丢弃 %d",
+                     int(kMaxQueued), int(m_dropped));
+        }
     }
 
     Event ev;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
@@ -144,8 +145,14 @@ public:
     /** 当前清单与用户上次确认的哈希是否一致 */
     TrustInfo trustInfo(const QString &id) const;
 
-    /** 记录「当前清单已被信任」，并把清单声明的权限写入授权列表 */
+    /** 记录「当前清单已被信任」，并把清单声明的全部权限写入授权列表（旧行为/兼容） */
     void trust(const QString &id);
+
+    /**
+     * 记录「当前清单已被信任」，但只授予 grants 中列出的权限。
+     * 用于确认框的逐项勾选：未勾选的权限不会被授予（可传空列表 = 只信任不授权）。
+     */
+    void trustWithGrants(const QString &id, const QStringList &grants);
 
     /** 撤销信任（下次启动会重新弹确认框） */
     void revokeTrust(const QString &id);
@@ -251,6 +258,12 @@ private:
     /** key = pluginId + "#" + callId；ok 表示插件是否正常回包 */
     QHash<QString, std::function<void(bool, const QJsonObject &)>> m_calls;
     QTimer *m_pingTimer = nullptr;
+
+    /** host.ping 连续失败计数（达到阈值判定失联并触发重启/熔断） */
+    QHash<QString, int> m_pingFailures;
+
+    /** restart() 请求：等进程优雅停止后自动重新 start */
+    QSet<QString> m_restartAfterStop;
 
     // ---- 信任（M4.5）----
     TrustStore *m_trust = nullptr;        // 当前使用的存储（可能是注入的）

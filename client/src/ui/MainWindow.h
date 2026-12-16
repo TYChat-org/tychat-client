@@ -100,6 +100,9 @@ private:
     MessageModel *m_chatModel = nullptr;
     MessageBubbleDelegate *m_bubbleDelegate = nullptr;
     QPlainTextEdit *m_input = nullptr;
+
+    /** 有一条消息正等在 outbound 插件管道里（防止重复回车重复发送） */
+    bool m_pipelineSendPending = false;
     QPushButton *m_sendBtn = nullptr;
     QLabel *m_statusLabel = nullptr;
 

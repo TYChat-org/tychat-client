@@ -605,7 +605,8 @@ static void testRealPluginSamples()
         CHECK(mgr.valid);
         if (mgr.valid) {
             CHECK(!mgr.isProcess());
-            CHECK(mgr.legacy);
+            // 样本清单已带 apiVersion: 1 → 不再是 legacy（旧断言已过时）
+            CHECK(!mgr.legacy);
             CHECK_EQ(mgr.legacyType, QStringLiteral("builtin"));
             CHECK_EQ(mgr.panels.size(), 1);
             if (!mgr.panels.isEmpty()) {
@@ -625,8 +626,10 @@ static void testRealPluginSamples()
         CHECK(hub.valid);
         if (hub.valid) {
             CHECK(hub.isProcess());
-            CHECK(hub.legacy);
+            CHECK(!hub.legacy);
             CHECK_EQ(hub.legacyType, QStringLiteral("server"));
+            // Hub 插件已声明 stdio: rpc（接入 XPR 插件协议）
+            CHECK(hub.stdio == xpr::StdioMode::Rpc);
             CHECK(hub.capabilities.contains(QStringLiteral("service.server")));
             // 菜单项数量随插件功能演进，只断言「至少包含启动入口」，不写死条数
             CHECK(hub.menus.size() >= 2);

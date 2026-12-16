@@ -40,6 +40,9 @@ constexpr int kPingTimeoutMs = 2000;
 /** 存活检查间隔 */
 constexpr int kPingIntervalMs = 30000;
 
+/** host.ping 连续无响应达到这个次数：判定失联，终止进程并走重启/熔断 */
+constexpr int kPingFailThreshold = 2;
+
 /**
  * 后台任务：校验单个插件目录。
  *
@@ -474,9 +477,31 @@ bool Kernel::start(const QString &id, QString *error)
                 if (state == PluginState::Stopped || state == PluginState::Crashed
                     || state == PluginState::Failed || state == PluginState::Legacy) {
                     m_bus->unsubscribe(id);
+                    m_pingFailures.remove(id);
                 }
                 updateState(id, state);
                 emit pluginStateChanged(id, state, detail);
+
+                // plugin.error：插件进入 Failed / Crashed 时通知订阅者
+                if (state == PluginState::Failed || state == PluginState::Crashed) {
+                    QJsonObject payload;
+                    payload.insert(QStringLiteral("pluginId"), id);
+                    payload.insert(QStringLiteral("code"),
+                                   state == PluginState::Failed ? QStringLiteral("failed")
+                                                                : QStringLiteral("crashed"));
+                    payload.insert(QStringLiteral("message"), detail);
+                    publish(QStringLiteral("plugin.error"), payload);
+                }
+
+                // restart()：等优雅停止完成后再拉起新进程
+                if (state == PluginState::Stopped && m_restartAfterStop.remove(id)) {
+                    QTimer::singleShot(0, this, [this, id] {
+                        QString err;
+                        if (!start(id, &err)) {
+                            m_log->append(id, QStringLiteral("[内核] 重启失败：%1").arg(err), true);
+                        }
+                    });
+                }
             });
     connect(host, &ProcessHost::handshaked, this,
             [this, id](const QJsonObject &hello) {
@@ -615,17 +640,35 @@ void Kernel::trust(const QString &id)
 {
     const Manifest *m = findByIdPtr(id);
     if (!m || !m_trust) return;
+    trustWithGrants(id, m->permissions);
+}
+
+void Kernel::trustWithGrants(const QString &id, const QStringList &grants)
+{
+    const Manifest *m = findByIdPtr(id);
+    if (!m || !m_trust) return;
 
     TrustRecord rec;
     rec.hash = m->manifestHash;
-    rec.grants = m->permissions; // 用户确认整份清单 = 授予清单声明的全部权限
+    // 只记录清单里确实声明的权限（防止 UI/调用方塞入未申请的权限）
+    for (const QString &g : grants) {
+        if (m->permissions.contains(g) && !rec.grants.contains(g)) rec.grants.append(g);
+    }
+    const QStringList skipped = [&m, &grants] {
+        QStringList out;
+        for (const QString &g : m->permissions) {
+            if (!grants.contains(g)) out.append(g);
+        }
+        return out;
+    }();
     m_trust->save(id, rec);
 
-    m_log->append(id,
-                  QStringLiteral("[信任] 已授权 %1 项权限（清单哈希 %2）")
-                      .arg(rec.grants.size())
-                      .arg(m->manifestHash.left(12)),
-                  false);
+    QString line = QStringLiteral("[信任] 已授权 %1/%2 项权限（清单哈希 %3）")
+                       .arg(rec.grants.size())
+                       .arg(m->permissions.size())
+                       .arg(m->manifestHash.left(12));
+    if (!skipped.isEmpty()) line += QStringLiteral("；未授权：%1").arg(skipped.join(QStringLiteral(", ")));
+    m_log->append(id, line, false);
 }
 
 void Kernel::revokeTrust(const QString &id)
@@ -670,9 +713,10 @@ QStringList Kernel::pipelineParticipants(Pipeline::Stage stage) const
         }
         if (!participates) continue;
 
-        // 只有握过手、通道可用的进程才能响应管道
+        // 只有已经握手成功（Ready）且通道可用的进程才能响应管道；
+        // 握手前 / 失联失败的插件不能占管道预算
         const ProcessHost *host = m_hosts.value(m.id);
-        if (!host || !host->channel()) continue;
+        if (!host || host->state() != PluginState::Ready || !host->channel()) continue;
 
         entries.append({ priority, m.id });
     }
@@ -693,7 +737,7 @@ void Kernel::invokePipelinePlugin(const QString &pluginId, Pipeline::Stage stage
                                   std::function<void(const QJsonObject &)> callback)
 {
     ProcessHost *host = m_hosts.value(pluginId);
-    if (!host || !host->channel()) {
+    if (!host || host->state() != PluginState::Ready || !host->channel()) {
         if (callback) callback(QJsonObject());
         return;
     }
@@ -723,9 +767,25 @@ void Kernel::pingReadyPlugins()
         const QString key = pluginId + QLatin1Char('#') + QString::number(callId);
 
         m_calls.insert(key, [this, pluginId](bool ok, const QJsonObject &) {
-            if (ok) return;
-            m_log->append(pluginId,
-                          QStringLiteral("[内核] host.ping 无响应，插件可能已失联"), true);
+            if (ok) {
+                m_pingFailures.remove(pluginId);
+                return;
+            }
+            const int fails = m_pingFailures.value(pluginId) + 1;
+            m_pingFailures.insert(pluginId, fails);
+            if (fails < kPingFailThreshold) {
+                m_log->append(pluginId,
+                              QStringLiteral("[内核] host.ping 无响应（%1/%2）")
+                                  .arg(fails)
+                                  .arg(kPingFailThreshold),
+                              true);
+                return;
+            }
+            m_pingFailures.remove(pluginId);
+            ProcessHost *host = m_hosts.value(pluginId);
+            if (host && host->state() == PluginState::Ready) {
+                host->terminateUnresponsive();
+            }
         });
     }
 }
@@ -765,6 +825,13 @@ void Kernel::deliverEvent(const QString &pluginId, const QString &topic, const Q
 bool Kernel::restart(const QString &id, QString *error)
 {
     if (ProcessHost *host = m_hosts.value(id)) {
+        if (host->isRunning()) {
+            // 走优雅停止（发 host.shutdown → 定时 terminate/kill），等 Stopped 后自动 start
+            m_restartAfterStop.insert(id);
+            host->stop();
+            if (error) error->clear();
+            return true;
+        }
         host->killNow();
     }
     return start(id, error);
@@ -772,6 +839,7 @@ bool Kernel::restart(const QString &id, QString *error)
 
 void Kernel::stopAll()
 {
+    m_restartAfterStop.clear();
     for (ProcessHost *host : m_hosts) {
         if (host) host->killNow();
     }
