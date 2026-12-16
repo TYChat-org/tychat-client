@@ -78,13 +78,13 @@ static void testMemoryTrustStore()
 
     xpr::TrustRecord rec;
     rec.hash = QStringLiteral("h");
-    rec.grants = {QStringLiteral("chat.read"), QStringLiteral("notify")};
+    rec.grants = {QStringLiteral("ChatRead"), QStringLiteral("Notify")};
     store.save(QStringLiteral("p"), rec);
 
     const xpr::TrustRecord loaded = store.record(QStringLiteral("p"));
     CHECK_EQ(loaded.hash, QStringLiteral("h"));
     CHECK_EQ(loaded.grants.size(), 2);
-    CHECK(loaded.grants.contains(QStringLiteral("notify")));
+    CHECK(loaded.grants.contains(QStringLiteral("Notify")));
     CHECK(loaded.trustedFor(QStringLiteral("h")));
     CHECK(!loaded.trustedFor(QStringLiteral("other")));
 
@@ -104,7 +104,7 @@ static void testSettingsTrustStore()
         xpr::SettingsTrustStore store(ini);
         xpr::TrustRecord rec;
         rec.hash = QStringLiteral("abc123");
-        rec.grants = {QStringLiteral("chat.read")};
+        rec.grants = {QStringLiteral("ChatRead")};
         store.save(QStringLiteral("plug"), rec);
         CHECK_EQ(store.record(QStringLiteral("plug")).hash, QStringLiteral("abc123"));
     }
@@ -114,7 +114,7 @@ static void testSettingsTrustStore()
         xpr::SettingsTrustStore store(ini);
         const xpr::TrustRecord loaded = store.record(QStringLiteral("plug"));
         CHECK_EQ(loaded.hash, QStringLiteral("abc123"));
-        CHECK(loaded.grants.contains(QStringLiteral("chat.read")));
+        CHECK(loaded.grants.contains(QStringLiteral("ChatRead")));
 
         store.clear(QStringLiteral("plug"));
         CHECK(store.record(QStringLiteral("plug")).hash.isEmpty());
@@ -215,7 +215,7 @@ static void testTrustPromptText()
     plugin.id = QStringLiteral("demo");
     plugin.name = QStringLiteral("演示插件");
     plugin.version = QStringLiteral("1.2.3");
-    plugin.permissions = {QStringLiteral("chat.read"), QStringLiteral("chat.sendAsUser")};
+    plugin.permissions = {QStringLiteral("ChatRead"), QStringLiteral("ChatSendAsUser")};
 
     const QString html = formatTrustPrompt(plugin, QStringLiteral("abcdef0123456789xxxx"), false);
     CHECK(html.contains(QStringLiteral("演示插件")));
@@ -231,9 +231,9 @@ static void testTrustPromptText()
 
 static void testPermissionLabels()
 {
-    CHECK_EQ(permissionLabel(QStringLiteral("chat.read")),
+    CHECK_EQ(permissionLabel(QStringLiteral("ChatRead")),
              QStringLiteral("读取会话列表与历史消息"));
-    CHECK_EQ(permissionLabel(QStringLiteral("net.listen:8418")),
+    CHECK_EQ(permissionLabel(QStringLiteral("NetListen:8418")),
              QStringLiteral("在网络上监听端口"));
     CHECK_EQ(permissionLabel(QStringLiteral("something.custom")),
              QStringLiteral("something.custom"));
@@ -244,8 +244,8 @@ static void testTrustWithGrants()
     const QString root = makePluginRoot(QStringLiteral("grants"));
     QJsonObject m = baseManifest();
     m.insert(QStringLiteral("permissions"),
-             QJsonArray{ QStringLiteral("chat.read"), QStringLiteral("chat.sendAsUser"),
-                         QStringLiteral("notify") });
+             QJsonArray{ QStringLiteral("ChatRead"), QStringLiteral("ChatSendAsUser"),
+                         QStringLiteral("Notify") });
     writeManifest(root, m);
 
     xpr::Kernel kernel;
@@ -253,28 +253,28 @@ static void testTrustWithGrants()
     kernel.setTrustStore(&store);
     CHECK_EQ(kernel.scan(root), 1);
 
-    // 只授予 chat.read：其余权限不可用（包括默认不勾选的 chat.sendAsUser）
-    kernel.trustWithGrants(QStringLiteral("demo"), { QStringLiteral("chat.read") });
+    // 只授予 ChatRead：其余权限不可用（包括默认不勾选的 ChatSendAsUser）
+    kernel.trustWithGrants(QStringLiteral("demo"), { QStringLiteral("ChatRead") });
     CHECK(kernel.trustInfo(QStringLiteral("demo")).trusted());
-    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.read")));
-    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.sendAsUser")));
-    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("notify")));
+    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatRead")));
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatSendAsUser")));
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("Notify")));
 
     // 未在清单声明的权限即使调用方传了也不会写入授权
     kernel.trustWithGrants(QStringLiteral("demo"),
-                           { QStringLiteral("chat.read"), QStringLiteral("fs.write:appdata") });
-    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("fs.write:appdata")));
-    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.read")));
+                           { QStringLiteral("ChatRead"), QStringLiteral("FsWriteAppdata") });
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("FsWriteAppdata")));
+    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatRead")));
 
     // 空列表 = 信任清单但不授予任何权限
     kernel.trustWithGrants(QStringLiteral("demo"), {});
     CHECK(kernel.trustInfo(QStringLiteral("demo")).trusted());
-    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.read")));
-    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.sendAsUser")));
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatRead")));
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatSendAsUser")));
 
     // 旧 trust() 仍授予全部声明权限（兼容行为）
     kernel.trust(QStringLiteral("demo"));
-    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("chat.sendAsUser")));
+    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatSendAsUser")));
 }
 
 int runM45Tests()

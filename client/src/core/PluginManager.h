@@ -169,7 +169,7 @@ public:
     /** 发布事件；只有订阅了该主题且已握手的插件会收到 */
     void publish(const QString &topic, const QJsonObject &payload);
 
-    /** 插件通过 ui.panel.update 推送的面板数据（key: 插件 id + 面板 id） */
+    /** 插件通过 UiPanelUpdate 推送的面板数据（key: 插件 id + 面板 id） */
     QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
 
     /**

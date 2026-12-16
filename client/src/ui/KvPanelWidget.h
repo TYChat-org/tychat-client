@@ -18,7 +18,7 @@ class PluginManager;
  * 这是「最安全」的面板形态——插件不提供 HTML，也不可能注入样式，
  * 适合状态 / 指标 / 日志摘要这类只读内容。
  *
- * 数据来源：`ui.panel.update`（内核存下，这里按 pluginId + panelId 取）。
+ * 数据来源：`UiPanelUpdate`（内核存下，这里按 pluginId + panelId 取）。
  *
  * rows 结构（docs/plugin-api.md §6.2）：
  *   [{ "label": "监听端口", "value": "8418", "level": "info" }]

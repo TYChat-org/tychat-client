@@ -34,13 +34,13 @@ namespace {
 /** 单个插件响应管道的上限：跨进程往返给到 80 ms，超出按 pass 放行 */
 constexpr int kPipelinePluginTimeoutMs = 80;
 
-/** host.ping 的存活判定窗口 */
+/** HostPing 的存活判定窗口 */
 constexpr int kPingTimeoutMs = 2000;
 
 /** 存活检查间隔 */
 constexpr int kPingIntervalMs = 30000;
 
-/** host.ping 连续无响应达到这个次数：判定失联，终止进程并走重启/熔断 */
+/** HostPing 连续无响应达到这个次数：判定失联，终止进程并走重启/熔断 */
 constexpr int kPingFailThreshold = 2;
 
 /**
@@ -482,7 +482,7 @@ bool Kernel::start(const QString &id, QString *error)
                 updateState(id, state);
                 emit pluginStateChanged(id, state, detail);
 
-                // plugin.error：插件进入 Failed / Crashed 时通知订阅者
+                // PluginError：插件进入 Failed / Crashed 时通知订阅者
                 if (state == PluginState::Failed || state == PluginState::Crashed) {
                     QJsonObject payload;
                     payload.insert(QStringLiteral("pluginId"), id);
@@ -490,7 +490,7 @@ bool Kernel::start(const QString &id, QString *error)
                                    state == PluginState::Failed ? QStringLiteral("failed")
                                                                 : QStringLiteral("crashed"));
                     payload.insert(QStringLiteral("message"), detail);
-                    publish(QStringLiteral("plugin.error"), payload);
+                    publish(QStringLiteral("PluginError"), payload);
                 }
 
                 // restart()：等优雅停止完成后再拉起新进程
@@ -568,7 +568,7 @@ void Kernel::onHandshake(const QString &id, const QJsonObject &hello)
     // 1. 按清单订阅事件
     m_bus->subscribe(id, m->subscriptions);
 
-    // 2. 下发 host.welcome
+    // 2. 下发 HostWelcome
     ProcessHost *host = m_hosts.value(id);
     if (!host || !host->channel()) return;
 
@@ -775,7 +775,7 @@ void Kernel::pingReadyPlugins()
             m_pingFailures.insert(pluginId, fails);
             if (fails < kPingFailThreshold) {
                 m_log->append(pluginId,
-                              QStringLiteral("[内核] host.ping 无响应（%1/%2）")
+                              QStringLiteral("[内核] HostPing 无响应（%1/%2）")
                                   .arg(fails)
                                   .arg(kPingFailThreshold),
                               true);
@@ -826,7 +826,7 @@ bool Kernel::restart(const QString &id, QString *error)
 {
     if (ProcessHost *host = m_hosts.value(id)) {
         if (host->isRunning()) {
-            // 走优雅停止（发 host.shutdown → 定时 terminate/kill），等 Stopped 后自动 start
+            // 走优雅停止（发 HostShutdown → 定时 terminate/kill），等 Stopped 后自动 start
             m_restartAfterStop.insert(id);
             host->stop();
             if (error) error->clear();
@@ -858,7 +858,7 @@ void Kernel::handlePluginNotification(const QString &id, const QString &method,
         return;
     }
 
-    // M0.5 只认 host.log；其余方法在 M2 的 RpcDispatcher 里实现
+    // M0.5 只认 HostLog；其余方法在 M2 的 RpcDispatcher 里实现
     m_log->append(id, QStringLiteral("[内核] 暂未实现的方法：%1（M2）").arg(method), true);
 }
 

@@ -267,7 +267,7 @@ MainWindow::MainWindow(QWidget *parent)
             setStatusText(text);
         };
 
-        // ---- 文件传输宿主代理（host.file.*，权限 file.transfer）----
+        // ---- 文件传输宿主代理（HostFile*，权限 FileTransfer）----
         // 会话参数给插件用于「自己在 Node 里做 HTTP/Range 传输」；
         // upload/download 是宿主用内置 FileClient 完成的代理路径。
         cb.fileService = [this]() -> QJsonObject {
@@ -550,7 +550,7 @@ void MainWindow::wireSignals()
         p.insert(QStringLiteral("kind"), QStringLiteral("download"));
         p.insert(QStringLiteral("received"), double(rec));
         p.insert(QStringLiteral("total"), double(total));
-        m_plugins->publish(QStringLiteral("file.progress"), p);
+        m_plugins->publish(QStringLiteral("FileProgress"), p);
     });
 
     connect(m_chatView, &QListView::doubleClicked, this, &MainWindow::onChatViewDoubleClicked);
@@ -990,7 +990,7 @@ void MainWindow::onReady()
 
         QJsonObject payload;
         payload.insert(QStringLiteral("user"), user);
-        m_plugins->publish(QStringLiteral("auth.ok"), payload);
+        m_plugins->publish(QStringLiteral("AuthOk"), payload);
     }
 
     setStatusText(QStringLiteral("已连接 · %1").arg(m_net->userName()));
@@ -1035,7 +1035,7 @@ void MainWindow::onStateChanged(NetClient::State state)
     if (m_plugins) {
         QJsonObject payload;
         payload.insert(QStringLiteral("state"), netStateName(state));
-        m_plugins->publish(QStringLiteral("conn.state"), payload);
+        m_plugins->publish(QStringLiteral("ConnState"), payload);
     }
 
     switch (state) {
@@ -1126,7 +1126,7 @@ void MainWindow::onConversationAdded(const QString &id)
 {
     if (m_plugins) {
         if (const Conversation *c = m_store->conversation(id)) {
-            m_plugins->publish(QStringLiteral("conv.created"), conversationToEvent(*c));
+            m_plugins->publish(QStringLiteral("ConvCreated"), conversationToEvent(*c));
         }
     }
     Q_UNUSED(id);
@@ -1137,7 +1137,7 @@ void MainWindow::onConversationUpdated(const QString &id)
 {
     if (m_plugins) {
         if (const Conversation *c = m_store->conversation(id)) {
-            m_plugins->publish(QStringLiteral("conv.updated"), conversationToEvent(*c));
+            m_plugins->publish(QStringLiteral("ConvUpdated"), conversationToEvent(*c));
         }
     }
 
@@ -1205,8 +1205,8 @@ void MainWindow::onMessageAppended(const QString &channel, const Message &msg)
 {
     if (m_plugins) {
         const QString senderName = msg.mine ? m_net->userName() : m_store->userName(msg.sender);
-        m_plugins->publish(msg.mine ? QStringLiteral("chat.message.outbound")
-                                    : QStringLiteral("chat.message.inbound"),
+        m_plugins->publish(msg.mine ? QStringLiteral("ChatMessageOutbound")
+                                    : QStringLiteral("ChatMessageInbound"),
                            messageToEvent(msg, channel, senderName));
     }
 
@@ -1281,7 +1281,7 @@ void MainWindow::onUploadProgress(qint64 sent, qint64 total)
         p.insert(QStringLiteral("kind"), QStringLiteral("upload"));
         p.insert(QStringLiteral("sent"), double(sent));
         p.insert(QStringLiteral("total"), double(total));
-        m_plugins->publish(QStringLiteral("file.progress"), p);
+        m_plugins->publish(QStringLiteral("FileProgress"), p);
     }
 }
 
@@ -1289,7 +1289,7 @@ void MainWindow::onUploadFinished(const QJsonObject &meta)
 {
     m_attachBtn->setEnabled(true);
 
-    // 代理上传（host.file.upload）：结果回给插件，不自动发消息
+    // 代理上传（HostFileUpload）：结果回给插件，不自动发消息
     if (m_fileUploadDone) {
         auto done = std::move(m_fileUploadDone);
         m_fileUploadDone = nullptr;
@@ -1438,7 +1438,7 @@ void MainWindow::onPresenceUpdated(const QJsonArray &users)
     if (m_plugins) {
         QJsonObject payload;
         payload.insert(QStringLiteral("users"), users);
-        m_plugins->publish(QStringLiteral("presence.changed"), payload);
+        m_plugins->publish(QStringLiteral("PresenceChanged"), payload);
     }
 }
 

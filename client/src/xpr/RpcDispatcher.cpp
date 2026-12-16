@@ -102,7 +102,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
 {
     if (!channel) return;
 
-    // ---- host.log ----
+    // ---- HostLog ----
     if (method == QLatin1String(methods::kHostLog)) {
         const QString level = params.value(QStringLiteral("level")).toString();
         const QString message = params.value(QStringLiteral("message")).toString();
@@ -112,7 +112,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
         return;
     }
 
-    // ---- host.notify ----
+    // ---- HostNotify ----
     if (method == QLatin1String(methods::kHostNotify)) {
         if (!checkPermission(pluginId, permissions::kNotify, manifest, method, channel, id)) return;
         if (!m_callbacks.notify) {
@@ -159,7 +159,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
         return;
     }
 
-    // ---- chat.sendAsUser ----
+    // ---- ChatSendAsUser ----
     if (method == QLatin1String(methods::kChatSendAsUser)) {
         if (!checkPermission(pluginId, permissions::kChatSendAsUser, manifest, method, channel, id)) return;
 
@@ -193,7 +193,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
         return;
     }
 
-    // ---- ui.statusbar.set ----
+    // ---- UiStatusbarSet ----
     if (method == QLatin1String(methods::kUiStatusBarSet)) {
         const QString slot = params.value(QStringLiteral("slot")).toString();
         if (slot != QLatin1String(slotIds::kStatusBarLeft)
@@ -211,7 +211,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
         return;
     }
 
-    // ---- ui.panel.update ----
+    // ---- UiPanelUpdate ----
     if (method == QLatin1String(methods::kUiPanelUpdate)) {
         const QString panelId = params.value(QStringLiteral("panelId")).toString();
         if (panelId.isEmpty()) {
@@ -305,7 +305,7 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
         return;
     }
 
-    // ---- host.file.*（宿主代理，权限 file.transfer）----
+    // ---- HostFile*（宿主代理，权限 FileTransfer）----
     if (method == QLatin1String(methods::kHostFileService)) {
         if (!checkPermission(pluginId, permissions::kFileTransfer, manifest, method, channel, id)) {
             return;

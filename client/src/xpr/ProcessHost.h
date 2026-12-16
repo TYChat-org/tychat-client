@@ -26,7 +26,7 @@ class RpcChannel;
  *   - Inherit（默认）：stdout/stderr 合并捕获进日志；启动后立即关闭 stdin。
  *     这不是为了限制插件，而是因为在无控制台的 GUI 里，交互式插件
  *     （如逐个问答收集配置的 Hub 启动器）读 stdin 会永远阻塞，必须给 EOF。
- *   - Rpc：stdout 作为 NDJSON 通道，stderr 进日志；必须 5 s 内发 plugin.hello。
+ *   - Rpc：stdout 作为 NDJSON 通道，stderr 进日志；必须 5 s 内发 PluginHello。
  */
 class ProcessHost : public QObject
 {
@@ -44,13 +44,13 @@ public:
     /** 启动进程；返回 true 只表示「启动成功」，不代表已 Ready */
     bool start(QString *error = nullptr);
 
-    /** 优雅停止：host.shutdown → 3 s terminate → 再 2 s kill（不触发自动重启） */
+    /** 优雅停止：HostShutdown → 3 s terminate → 再 2 s kill（不触发自动重启） */
     void stop();
 
     /** 立即杀死（不触发自动重启；用于析构/停用/用户显式操作） */
     void killNow();
 
-    /** 插件失联（连续 host.ping 无响应）：标 Crashed 并终止进程，走重启/熔断流程 */
+    /** 插件失联（连续 HostPing 无响应）：标 Crashed 并终止进程，走重启/熔断流程 */
     void terminateUnresponsive();
 
     RpcChannel *channel() const { return m_rpc; }
@@ -58,7 +58,7 @@ public:
 signals:
     void stateChanged(xpr::PluginState state, const QString &detail);
 
-    /** 收到 plugin.hello 且完成握手 */
+    /** 收到 PluginHello 且完成握手 */
     void handshaked(const QJsonObject &hello);
 
     /** Rpc 模式下插件发来的通知 / 请求，由 Kernel 分发 */

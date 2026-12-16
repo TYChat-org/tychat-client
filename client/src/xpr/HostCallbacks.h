@@ -32,10 +32,10 @@ struct HostCallbacks
     /** 桌面通知 */
     std::function<void(const QString &pluginId, const QString &title, const QString &body)> notify;
 
-    /** 状态栏文本（slot: statusbar.left / statusbar.right） */
+    /** 状态栏文本（slot: StatusbarLeft / StatusbarRight） */
     std::function<void(const QString &slot, const QString &text, int ttlMs)> setStatusBar;
 
-    // ---- 文件传输宿主代理（host.file.*，权限 file.transfer）----
+    // ---- 文件传输宿主代理（HostFile*，权限 FileTransfer）----
 
     /**
      * 当前文件服务会话参数：{host, port, token, maxSize}；未启用时返回空对象。

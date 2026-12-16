@@ -88,9 +88,9 @@ private:
     PluginManager *m_plugins = nullptr;
     PanelRendererRegistry *m_renderers = nullptr;
     FileClient *m_files = nullptr;
-    /** host.file.upload 代理上传等待者（空表示当前上传来自内置附件按钮） */
+    /** HostFileUpload 代理上传等待者（空表示当前上传来自内置附件按钮） */
     std::function<void(const QJsonObject &)> m_fileUploadDone;
-    /** host.file.download 代理下载等待者 */
+    /** HostFileDownload 代理下载等待者 */
     std::function<void(const QJsonObject &)> m_fileDownloadDone;
     QMenu *m_connectMenu = nullptr;
     QMenu *m_serviceMenu = nullptr;

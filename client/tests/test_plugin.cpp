@@ -296,7 +296,7 @@ static QJsonObject baseV2Manifest(const QString &id)
 
     QJsonObject menu;
     menu.insert(QStringLiteral("id"), QStringLiteral("demo.start"));
-    menu.insert(QStringLiteral("slot"), QStringLiteral("menu.services"));
+    menu.insert(QStringLiteral("slot"), QStringLiteral("MenuServices"));
     menu.insert(QStringLiteral("label"), QStringLiteral("启动演示"));
     menu.insert(QStringLiteral("action"), QStringLiteral("plugin.start"));
     QJsonArray menus;
@@ -307,7 +307,7 @@ static QJsonObject baseV2Manifest(const QString &id)
     contributes.insert(QStringLiteral("menus"), menus);
 
     QJsonArray subs;
-    subs.append(QStringLiteral("chat.message.inbound"));
+    subs.append(QStringLiteral("ChatMessageInbound"));
 
     QJsonObject o;
     o.insert(QStringLiteral("apiVersion"), 1);
@@ -363,7 +363,7 @@ static void testLegacyTypeMapping()
     CHECK_EQ(k.scan(root), 2);
 
     const xpr::Manifest server = k.findById(QStringLiteral("hub"));
-    CHECK(server.capabilities.contains(QStringLiteral("service.server")));
+    CHECK(server.capabilities.contains(QStringLiteral("ServiceServer")));
     CHECK_EQ(server.legacyType, QStringLiteral("server"));
 
     const xpr::Manifest tool = k.findById(QStringLiteral("toolbox"));
@@ -403,7 +403,7 @@ static void testV2Manifest()
     CHECK(m.capabilities.contains(QStringLiteral("service.demo")));
     CHECK(!m.manifestHash.isEmpty()); // M1 增量对账依赖的清单指纹
     CHECK_EQ(m.menus.size(), 1);
-    CHECK_EQ(m.menus.first().slot, QStringLiteral("menu.services"));
+    CHECK_EQ(m.menus.first().slot, QStringLiteral("MenuServices"));
     CHECK_EQ(m.menus.first().action, QStringLiteral("plugin.start"));
 }
 
@@ -630,7 +630,7 @@ static void testRealPluginSamples()
             CHECK_EQ(hub.legacyType, QStringLiteral("server"));
             // Hub 插件已声明 stdio: rpc（接入 XPR 插件协议）
             CHECK(hub.stdio == xpr::StdioMode::Rpc);
-            CHECK(hub.capabilities.contains(QStringLiteral("service.server")));
+            CHECK(hub.capabilities.contains(QStringLiteral("ServiceServer")));
             // 菜单项数量随插件功能演进，只断言「至少包含启动入口」，不写死条数
             CHECK(hub.menus.size() >= 2);
             CHECK_EQ(hub.panels.size(), 1);

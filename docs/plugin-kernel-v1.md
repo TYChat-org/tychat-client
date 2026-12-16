@@ -27,7 +27,7 @@
 1. **内核不知道业务。** 内核代码里不允许出现「会话」「未读」「邀请码」「气泡」这类词，只允许出现「事件」「能力」「槽位」「实例」。
 2. **清单是数据，不是代码。** 加载插件不执行任何插件代码；执行必须先过校验、权限、用户同意。
 3. **一切贡献可撤销。** 任何能力/槽位/订阅的注册，都必须能在插件崩溃、禁用、卸载时干净回滚，不留悬挂指针与孤儿菜单项。
-4. **事件只描述事实，不描述期望。** 发 `chat.message.inbound`，不发 `请过滤敏感词`。
+4. **事件只描述事实，不描述期望。** 发 `ChatMessageInbound`，不发 `请过滤敏感词`。
 5. **契约优先于实现。** `apiVersion` 的兼容规则先写进文档再写代码，任何破坏性变更必须升版本号。
 
 ---
@@ -71,12 +71,12 @@
 
 | 现有硬编码 | 位置 | 外移方式 |
 |---|---|---|
-| 「服务」菜单构建 | `setupPluginMenu()` | `slot:menu.services` 槽位，内置贡献 + 插件贡献合并 |
+| 「服务」菜单构建 | `setupPluginMenu()` | `slot:MenuServices` 槽位，内置贡献 + 插件贡献合并 |
 | 面板 if 分支 | `setupPluginPanels()` 第 430 行 | `PanelRendererRegistry` 查表 |
-| 新消息通知策略 | `notifyNewMessage()` | 发 `chat.message.inbound`，内置 `core.notify` 插件订阅后决定是否弹 |
+| 新消息通知策略 | `notifyNewMessage()` | 发 `ChatMessageInbound`，内置 `core.notify` 插件订阅后决定是否弹 |
 | 插件启动动作 | `runPluginMenuAction("launch")` | `Kernel::start(id)`，菜单变为 `action: "plugin.start"` |
 | 「打开插件目录」 | 写死在 `MainWindow` | 内置插件 `ExPluginManager` 的菜单贡献 |
-| 主题 | `Theme::instance()` 写死三套 | `contributes.themes` + `theme.changed`（v2） |
+| 主题 | `Theme::instance()` 写死三套 | `contributes.themes` + `ThemeChanged`（v2） |
 
 ### 4.3 明确**不**外移（防止过度设计）
 
@@ -138,20 +138,20 @@ client/src/ui/
 
   "requires": { "hostApi": 1, "plugins": [] },
 
-  "permissions": ["fs.read:plugin", "fs.write:appdata", "net.listen:8418"],
+  "permissions": ["FsReadPlugin", "FsWriteAppdata", "NetListen:8418"],
 
   "contributes": {
     "capabilities": ["service.hub"],
     "menus": [
-      { "id": "hub.start", "slot": "menu.services", "label": "启动服务端", "action": "plugin.start" }
+      { "id": "hub.start", "slot": "MenuServices", "label": "启动服务端", "action": "plugin.start" }
     ],
     "panels": [
-      { "id": "hub.panel", "slot": "tabs.right", "title": "服务端", "renderer": "html", "file": "panel.html" }
+      { "id": "hub.panel", "slot": "TabsRight", "title": "服务端", "renderer": "html", "file": "panel.html" }
     ],
-    "pipelines": [{ "stage": "inbound", "priority": 100 }]
+    "pipelines": [{ "stage": "Inbound", "priority": 100 }]
   },
 
-  "subscriptions": ["chat.message.inbound", "conn.state"]
+  "subscriptions": ["ChatMessageInbound", "ConnState"]
 }
 ```
 
@@ -176,11 +176,11 @@ client/src/ui/
 
 | 旧字段 | 映射到 |
 |---|---|
-| `type: "server"` | `capabilities: ["service.server"]` |
+| `type: "server"` | `capabilities: ["ServiceServer"]` |
 | `type: "tool"` | `capabilities: ["tool"]`（v1 起**真的可加载**） |
 | `type: "builtin"` | `runtime.type = "in-process"` |
 | `entry` | `runtime.entry` |
-| `ui.menu[]` | `contributes.menus[]`（`slot="menu.services"`，`action` 缺省 `plugin.start`） |
+| `ui.menu[]` | `contributes.menus[]`（`slot="MenuServices"`，`action` 缺省 `plugin.start`） |
 | `ui.panel` | `contributes.panels[0]`，`renderer` = `panel.type`（`html` / `plugin-manager` → `builtin.manager`） |
 
 映射在 `ManifestValidator` 内完成，内存模型只有 v2 一种形态——**不保留两套结构体**。
@@ -207,9 +207,9 @@ Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─�
 **关键规则**
 
 - 状态迁移只发生在 `Kernel` 内，`ProcessHost` 只上报事实。
-- `Handshaking` 阶段由**插件主动**发 `plugin.hello`；内核回 `host.welcome`（含 `apiVersion`、授予的权限、可见槽位）。
+- `Handshaking` 阶段由**插件主动**发 `PluginHello`；内核回 `HostWelcome`（含 `apiVersion`、授予的权限、可见槽位）。
 - 超时未握手：`Ready(legacy)` —— 保留旧能力（launch/stop/日志），不授予任何 `host.*` 方法。**这条是旧 hub 插件零改动可用的前提。**
-- 退出序：`host.shutdown` → 等 3s → `terminate()` → 等 2s → `kill()`。日志写 `[xpr] force-kill <id>`。
+- 退出序：`HostShutdown` → 等 3s → `terminate()` → 等 2s → `kill()`。日志写 `[xpr] force-kill <id>`。
 
 ---
 
@@ -226,27 +226,27 @@ Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─�
 
 | method | 权限 | 说明 |
 |---|---|---|
-| `plugin.hello` | — | `{apiVersion, pluginVersion}`；内核回 `host.welcome`，此为握手唯一入口 |
-| `host.log` | — | `{level, message}` |
-| `host.notify` | `notify` | `{title, body}` 桌面通知 |
+| `PluginHello` | — | `{apiVersion, pluginVersion}`；内核回 `HostWelcome`，此为握手唯一入口 |
+| `HostLog` | — | `{level, message}` |
+| `HostNotify` | `Notify` | `{title, body}` 桌面通知 |
 | `chat.send` | `chat.send` | `{conversationId, text}`，返回 `{seq, id}` |
-| `chat.history` | `chat.read` | `{conversationId, before?, limit?}` |
-| `conv.list` | `chat.read` | 返回会话数组（结构与协议 6 节一致） |
-| `ui.statusbar.set` | — | `{text, ttlMs?}` |
-| `ui.panel.update` | — | `{panelId, html\|kv}` 让主程序重绘自己的面板 |
-| `host.config.get/set` | — | 插件私有配置（存 `QSettings` 的 `plugins/<id>/` 组） |
-| `host.storage.get/set` | `fs.write:appdata` | 插件私有 KV 存储（JSON 文件） |
-| `host.stop` | — | 请求内核停止自己 |
+| `ChatHistory` | `ChatRead` | `{conversationId, before?, limit?}` |
+| `ConvList` | `ChatRead` | 返回会话数组（结构与协议 6 节一致） |
+| `UiStatusbarSet` | — | `{text, ttlMs?}` |
+| `UiPanelUpdate` | — | `{panelId, html\|kv}` 让主程序重绘自己的面板 |
+| `HostConfigGet/set` | — | 插件私有配置（存 `QSettings` 的 `plugins/<id>/` 组） |
+| `HostStorageGet/set` | `FsWriteAppdata` | 插件私有 KV 存储（JSON 文件） |
+| `HostStop` | — | 请求内核停止自己 |
 
 ### 8.2 内核侧发起（host → plugin）
 
 | method | 说明 |
 |---|---|
-| `host.welcome` | 握手回执：`{apiVersion, permissions[], slots[], capabilities[]}` |
-| `host.event` | `{topic, payload, ts}`，单向通知 |
-| `host.pipeline.invoke` | `{stage, message}` → 回 `{action: "pass"\|"drop"\|"replace", message?}` |
-| `host.ping` | 健康检查，2s 无响应记一次失联 |
-| `host.shutdown` | 优雅退出请求 |
+| `HostWelcome` | 握手回执：`{apiVersion, permissions[], slots[], capabilities[]}` |
+| `HostEvent` | `{topic, payload, ts}`，单向通知 |
+| `HostPipelineInvoke` | `{stage, message}` → 回 `{action: "pass"\|"drop"\|"replace", message?}` |
+| `HostPing` | 健康检查，2s 无响应记一次失联 |
+| `HostShutdown` | 优雅退出请求 |
 
 ### 8.3 错误码
 
@@ -267,21 +267,21 @@ Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─�
 
 | topic | 时机 | payload |
 |---|---|---|
-| `app.ready` | 主窗口就绪 | `{}` |
-| `conn.state` | 连接状态变化 | `{state}` |
-| `auth.ok` | 登录成功 | `{user}` |
-| `conv.created` | 新会话 | 会话对象 |
-| `conv.updated` | 未读/最后消息变化 | 会话对象 |
-| `conv.opened` | 用户切到某会话 | `{conversationId}` |
-| `presence.changed` | 在线名单变化 | `{users[]}` |
-| `chat.message.inbound` | 收到消息（落库后、渲染前） | 消息对象 |
-| `chat.message.outbound` | 用户发出（编码前） | 消息对象 |
-| `chat.message.acked` | 服务端 ack | `{id, seq}` |
-| `file.uploaded` | 上传完成 | 文件元数据 |
-| `theme.changed` | 深浅色切换 | `{mode}` |
-| `plugin.error` | 任意插件故障 | `{pluginId, code, message}` |
+| `AppReady` | 主窗口就绪 | `{}` |
+| `ConnState` | 连接状态变化 | `{state}` |
+| `AuthOk` | 登录成功 | `{user}` |
+| `ConvCreated` | 新会话 | 会话对象 |
+| `ConvUpdated` | 未读/最后消息变化 | 会话对象 |
+| `ConvOpened` | 用户切到某会话 | `{conversationId}` |
+| `PresenceChanged` | 在线名单变化 | `{users[]}` |
+| `ChatMessageInbound` | 收到消息（落库后、渲染前） | 消息对象 |
+| `ChatMessageOutbound` | 用户发出（编码前） | 消息对象 |
+| `ChatMessageAcked` | 服务端 ack | `{id, seq}` |
+| `FileUploaded` | 上传完成 | 文件元数据 |
+| `ThemeChanged` | 深浅色切换 | `{mode}` |
+| `PluginError` | 任意插件故障 | `{pluginId, code, message}` |
 
-**派发规则**：同步派发、按订阅表过滤、单订阅者异常不得打断其他订阅者（`try/catch` 隔离 + 记 `plugin.error`）。订阅者在 `Ready` 之后才收到事件；`Stopping` 后立即取消订阅。
+**派发规则**：同步派发、按订阅表过滤、单订阅者异常不得打断其他订阅者（`try/catch` 隔离 + 记 `PluginError`）。订阅者在 `Ready` 之后才收到事件；`Stopping` 后立即取消订阅。
 
 ---
 
@@ -291,11 +291,11 @@ Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─�
 
 | slot | 位置 | 允许的贡献 |
 |---|---|---|
-| `menu.services` | 顶部菜单「服务」 | 菜单项 |
-| `menu.tray` | 托盘右键菜单 | 菜单项 |
-| `tabs.right` | 右侧标签页 | 面板 |
-| `statusbar.left/right` | 底部状态栏 | 纯文本 |
-| `chat.composer.toolbar` | 输入框工具条 | 按钮（触发 RPC） |
+| `MenuServices` | 顶部菜单「服务」 | 菜单项 |
+| `MenuTray` | 托盘右键菜单 | 菜单项 |
+| `TabsRight` | 右侧标签页 | 面板 |
+| `StatusbarLeft/right` | 底部状态栏 | 纯文本 |
+| `ChatComposerToolbar` | 输入框工具条 | 按钮（触发 RPC） |
 
 钉死 6 个的理由：槽位一旦发布就不能改名（插件会挂），所以只开真正被需求验证过的。新增槽位不算破坏性变更，删除/改名算。
 
@@ -308,7 +308,7 @@ Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─�
 | `builtin.manager` | 内置面板 | 由内核注册，等价于现在的 `plugin-manager` |
 | `log` | 内置日志视图 | 显示某插件 stdout/stderr 环形缓冲 |
 
-**v1 明确不引入 JS 引擎。** 交互靠 `ui.panel.update` 让主程序重绘——插件要刷新面板，发 RPC 拿数据再回推 HTML；不做 WebView，避免 `QtWebEngine` 让安装包从 14 MB 涨到 120 MB。
+**v1 明确不引入 JS 引擎。** 交互靠 `UiPanelUpdate` 让主程序重绘——插件要刷新面板，发 RPC 拿数据再回推 HTML；不做 WebView，避免 `QtWebEngine` 让安装包从 14 MB 涨到 120 MB。
 
 ---
 
@@ -316,15 +316,15 @@ Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─�
 
 | 权限 | 含义 |
 |---|---|
-| `fs.read:plugin` | 读自身目录（默认授予） |
-| `fs.read:appdata` / `fs.write:appdata` | 读写 `%APPDATA%/TYChat/plugins/<id>/` |
-| `net.listen:<port>` | 监听端口（`*` 表示任意） |
-| `net.connect` | 主动外连 |
-| `chat.read` | 读会话与历史 |
+| `FsReadPlugin` | 读自身目录（默认授予） |
+| `FsReadAppdata` / `FsWriteAppdata` | 读写 `%APPDATA%/TYChat/plugins/<id>/` |
+| `NetListen:<port>` | 监听端口（`*` 表示任意） |
+| `NetConnect` | 主动外连 |
+| `ChatRead` | 读会话与历史 |
 | `chat.send` | 以用户身份发消息 |
-| `notify` | 桌面通知 |
-| `process.spawn` | 启动子进程 |
-| `clipboard` | 读写剪贴板 |
+| `Notify` | 桌面通知 |
+| `ProcessSpawn` | 启动子进程 |
+| `Clipboard` | 读写剪贴板 |
 
 **执行策略（已实施，与初版方案的差异见下）**
 
@@ -334,7 +334,7 @@ Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─�
 2. 用户确认过的清单哈希 == 当前清单哈希（即「已信任」）
 3. 用户授予的权限列表包含该权限
 
-**清单只负责声明，不负责授予。** 插件在 `plugin.json` 里写 `"permissions": ["chat.sendAsUser"]`
+**清单只负责声明，不负责授予。** 插件在 `plugin.json` 里写 `"permissions": ["ChatSendAsUser"]`
 只是"申请"，必须经过用户确认才会进入授权列表；`plugin.json` 改一个字节，哈希不匹配，
 授权立即失效。
 
@@ -409,14 +409,14 @@ maxLinesPerPlugin=2000
 > 状态：**已完成（2026-12-14）**，按评审建议合并为 **M0.5**。
 >
 > 交付内容：
-> - `ProcessHost`：`QProcess` 受管，捕获输出、状态机、`host.shutdown` → terminate → kill 的停止序、崩溃后 1s/2s/3s 退避重启、60s 窗口内 3 次后熔断为 `Failed`。
+> - `ProcessHost`：`QProcess` 受管，捕获输出、状态机、`HostShutdown` → terminate → kill 的停止序、崩溃后 1s/2s/3s 退避重启、60s 窗口内 3 次后熔断为 `Failed`。
 > - `PluginLog`：每插件 2000 行环形缓冲，`stderr` 与非协议 `stdout` 全部入册。
 > - `RpcChannel`：NDJSON 分帧（跨 chunk、CRLF、1 MiB 上限）、JSON-RPC 2.0 配对、请求超时。
 > - `Kernel` 接入运行态：`start/stop/restart/isRunning/stateOf/pidOf/logOf`，`pluginStateChanged` / `pluginLogAppended` 信号；`scan()` 对账时保留运行实例，目录消失先停进程。
 > - 门面扩展：`stop/restart/isRunning/stateOf/pidOf/logOf/findById`；`launch()` 语义改为「已提交启动请求」。
 > - UI：插件面板新增启动/停止/重启、状态列实时刷新、日志面板；状态栏文案改由 `pluginStateChanged` 驱动（评审 P1-8）。
 >
-> **stdio 的实际决策（与评审建议的差异）**：M0.5 起所有插件统一受管，`inherit` 模式用 `MergedChannels` 捕获输出并**在启动后立即关闭 stdin**。原因是 GUI 进程没有控制台，交互式插件（Hub 启动器）读 stdin 会永远阻塞；关闭 stdin 给 EOF 后它走默认值继续跑，同时输出可进日志。`rpc` 模式则分离通道并等待 `plugin.hello`。
+> **stdio 的实际决策（与评审建议的差异）**：M0.5 起所有插件统一受管，`inherit` 模式用 `MergedChannels` 捕获输出并**在启动后立即关闭 stdin**。原因是 GUI 进程没有控制台，交互式插件（Hub 启动器）读 stdin 会永远阻塞；关闭 stdin 给 EOF 后它走默认值继续跑，同时输出可进日志。`rpc` 模式则分离通道并等待 `PluginHello`。
 >
 > **已知环境限制**：在受限沙箱（作业对象禁止创建管道）里 `QProcess` 会报
 > `pipe: 操作已成功完成`（errno=0 的假错误），此时进程用例自动跳过。测试程序会打印诊断
@@ -452,22 +452,22 @@ maxLinesPerPlugin=2000
 > 状态：**已完成（2026-12-14）**。
 >
 > - `EventBus`：13 个主题，订阅式过滤（未订阅不发送），**非阻塞入队 + 下一轮事件循环派发**，队列上限 512 丢最旧，插件停止/崩溃/目录移除时自动退订。
-> - `RpcDispatcher`：实现 `plugin-api.md` 1.1 节的 12 个方法（`host.log` / `host.notify` / `conv.list` / `chat.history` / `chat.sendAsUser` / `ui.statusbar.set` / `ui.panel.update` / `host.config.*` / `host.storage.*` / `host.stop`），未实现方法回 `-32601`。
-> - 握手后自动订阅清单里的 `subscriptions`，并下发 `host.welcome`（含 apiVersion / 权限 / 能力 / 槽位）。
+> - `RpcDispatcher`：实现 `plugin-api.md` 1.1 节的 12 个方法（`HostLog` / `HostNotify` / `ConvList` / `ChatHistory` / `ChatSendAsUser` / `UiStatusbarSet` / `UiPanelUpdate` / `host.config.*` / `host.storage.*` / `HostStop`），未实现方法回 `-32601`。
+> - 握手后自动订阅清单里的 `subscriptions`，并下发 `HostWelcome`（含 apiVersion / 权限 / 能力 / 槽位）。
 > - `HostCallbacks` 注入：内核通过一组 `std::function` 调用主程序能力，**内核源码里不出现任何业务名词**。
-> - `MainWindow` 接入 5 个事件源：`auth.ok` / `conn.state` / `conv.created` / `conv.updated` / `presence.changed` / `chat.message.inbound|outbound`；payload 走白名单投影（`messageToEvent` / `conversationToEvent`），协议字段变化不会直接漏给插件。
-> - 示例插件 `examples/ExPlugin/pingpong/`：订阅 `chat.message.inbound`，收到 `!ping` 用 `chat.sendAsUser` 回 `pong`。
+> - `MainWindow` 接入 5 个事件源：`AuthOk` / `ConnState` / `ConvCreated` / `ConvUpdated` / `PresenceChanged` / `ChatMessageInbound|Outbound`；payload 走白名单投影（`messageToEvent` / `conversationToEvent`），协议字段变化不会直接漏给插件。
+> - 示例插件 `examples/ExPlugin/PingPong/`：订阅 `ChatMessageInbound`，收到 `!ping` 用 `ChatSendAsUser` 回 `pong`。
 >
 > **权限**：M2 只记录不拦截（`permissionNoted` 信号 + 日志），M4 才强制。
-> **`ui.panel.update`**：M2 只暂存数据并发出 `panelUpdated`，真正的渲染在 M3。
+> **`UiPanelUpdate`**：M2 只暂存数据并发出 `panelUpdated`，真正的渲染在 M3。
 >
 > 测试：`[m2] 22 项`（订阅过滤、退订、异步性、5 个 RPC 方法与 4 类错误码）。
 
 - `RpcChannel`（NDJSON 分帧、id 配对、超时）、`RpcDispatcher`（8.1 全部方法）、`EventBus`（9 节 13 主题）。
-- 示例插件 `pingpong`：订阅 `chat.message.inbound`，内容为 `!ping` 时 `chat.send("pong")`。
+- 示例插件 `PingPong`：订阅 `ChatMessageInbound`，内容为 `!ping` 时 `chat.send("pong")`。
 - 日志面板用新 RPC 通道验证往返。
 
-**验收**：不改主程序一行代码，往 `ExPlugin/` 丢入 `pingpong` 即可用；旧 hub 插件仍正常启动（走 legacy 路径）。
+**验收**：不改主程序一行代码，往 `ExPlugin/` 丢入 `PingPong` 即可用；旧 hub 插件仍正常启动（走 legacy 路径）。
 
 ### M6 · JavaScript SDK（Node 模块）
 
@@ -476,11 +476,11 @@ maxLinesPerPlugin=2000
 > 目的：让插件可以用 JS 写，同时**彻底绕开 ABI 脆弱问题**——JS 插件跑在独立进程里，
 > 只依赖文本协议与本 SDK，不依赖编译器与 Qt 版本。
 >
-> - `sdk/node/xpr.cjs`：零依赖单文件，封装 `plugin.hello` 握手、事件分发、12 个 RPC 方法、
->   请求 id 管理、超时、`host.ping` 自动回包、`host.shutdown` 默认退出。
+> - `sdk/node/xpr.cjs`：零依赖单文件，封装 `PluginHello` 握手、事件分发、12 个 RPC 方法、
+>   请求 id 管理、超时、`HostPing` 自动回包、`HostShutdown` 默认退出。
 > - 输入/输出流可注入（`options.input/output`），因此自测可以完全不依赖主程序：
 >   `sdk/node/selftest.cjs` 用内存流跑完整闭环（21 项断言）。
-> - `examples/ExPlugin/pingpong/` 保留裸协议写法作为对照；SDK 用法见 `sdk/node/README.md`。
+> - `examples/ExPlugin/PingPong/` 保留裸协议写法作为对照；SDK 用法见 `sdk/node/README.md`。
 > - C++ 侧新增端到端测试 `testSdkPluginEndToEnd`：内核驱动一个用 SDK 写的临时插件，
 >   验证 握手 → 事件 → `chat.send` 全链路。
 >
@@ -489,7 +489,7 @@ maxLinesPerPlugin=2000
 > ```js
 > const { connect } = require('./xpr.cjs');
 > const host = connect();
-> host.on('chat.message.inbound', (p) => {
+> host.on('ChatMessageInbound', (p) => {
 >   if (p.message.text === '!ping') host.chat.send(p.message.conversationId, 'pong');
 > });
 > ```
@@ -508,9 +508,9 @@ maxLinesPerPlugin=2000
 >   这正是自举可验证的证据：注释掉注册，面板立刻变成占位提示。
 > - 三种渲染器：`html`（QTextBrowser，无 JS）、`kv`（主程序表格，最安全）、`builtin.manager`（内置面板）。
 > - `KvPanelWidget`：插件交 `{label,value,level}` 行，主程序渲染成表格；`level` 决定颜色。
-> - `ui.panel.update` 真正生效：内核按 `pluginId/panelId` 存下 payload，kv 面板订阅
+> - `UiPanelUpdate` 真正生效：内核按 `pluginId/panelId` 存下 payload，kv 面板订阅
 >   `pluginPanelUpdated` 实时刷新，打开面板时从**内核缓存**读初始数据。
-> - **未做**：`host.panel.pull`（面板首次可见时向插件主动要数据）。目前插件只能在 Ready 后自己推，
+> - **未做**：`HostPanelPull`（面板首次可见时向插件主动要数据）。目前插件只能在 Ready 后自己推，
 >   与文档里「禁止 Ready 阶段主动推」存在张力，留到 M3.5 补齐。
 > - `PluginPanel` 增加 `id` 字段，渲染器工厂拿到完整 `PluginInfo` 上下文。
 >
@@ -518,7 +518,7 @@ maxLinesPerPlugin=2000
 
 - `PanelRendererRegistry`：删除 `MainWindow.cpp:430` 的 `if (panel.type == "plugin-manager")`，改为查表。
 - `PluginManagerPanel` 自举：以 `panelId = "ExPluginManager.panel"`, `renderer = "builtin.manager"` 注册。
-- 槽位 `menu.services` 打通：菜单项由贡献生成，含 `plugin.start` / `plugin.stop` 内置动作。
+- 槽位 `MenuServices` 打通：菜单项由贡献生成，含 `plugin.start` / `plugin.stop` 内置动作。
 
 **验收**：注释掉内置渲染器注册后，面板列出现在显示「未知渲染器 builtin.manager」——证明内核不再认识它。
 
@@ -532,22 +532,22 @@ maxLinesPerPlugin=2000
 > - **预算内超时一律按 pass 放行**；超时后到达的回包被忽略。同一时刻只允许一条消息在管道里。
 > - 单插件请求上限 80 ms、整条管道 120 ms——跨进程同步往返做不到评审写的 16 ms，
 >   这里的取舍是「宁可放过一条消息，也不卡住发送」。
-> - 接入点：`MainWindow::sendCurrent()` 的 **outbound** 段。插件在管道里卡死 / 崩溃 / 超时，
+> - 接入点：`MainWindow::sendCurrent()` 的 **Outbound** 段。插件在管道里卡死 / 崩溃 / 超时，
 >   消息照常发出。
 >
 > **权限**
 > - 清单新增 `permissionsMode`：`advisory`（默认，只记录不拦截）/ `strict`（未声明即返回 `-32003`）。
-> - 五个方法真正受控：`host.notify` / `conv.list` / `chat.history` / `chat.sendAsUser` / `host.storage.*`。
+> - 五个方法真正受控：`HostNotify` / `ConvList` / `ChatHistory` / `ChatSendAsUser` / `host.storage.*`。
 > - 默认仍为 advisory，存量插件行为不变（评审 P1-2 的过渡策略）。
 >
 > **未做**
-> - **inbound 管道**：需要在 `SessionStore` 落库前拦截，涉及模型层改动，留 M4.5。
+> - **Inbound 管道**：需要在 `SessionStore` 落库前拦截，涉及模型层改动，留 M4.5。
 > - **首次启用确认框 + 清单哈希信任记录**：需要 UI 交互，面板仍由另一条线在改，留 M4.5。
 >
 > 测试：`[m4] 20 项`（管道 pass/drop/replace/超时/并发拒绝、权限 advisory/strict/已授权），
-> 另有 `[rpc]` 里的端到端 `host.pipeline.invoke` 往返（真实 Node 插件返回 replace）。
+> 另有 `[rpc]` 里的端到端 `HostPipelineInvoke` 往返（真实 Node 插件返回 replace）。
 
-- `Pipeline`：`inbound` / `outbound` 两段，按 `priority` 排序，支持 `pass/drop/replace`。
+- `Pipeline`：`Inbound` / `Outbound` 两段，按 `priority` 排序，支持 `pass/drop/replace`。
 - 接入点：`MainWindow::onMessageAppended` 之前、`sendCurrent` 之后。
 - 打开权限拦截（`-32003`）、首次启用确认框、清单哈希信任记录。
 
@@ -562,7 +562,7 @@ maxLinesPerPlugin=2000
 > - **信任的对象是清单内容而不是插件名**：记下用户确认时的 `manifestHash`，
 >   `plugin.json` 改一个字节（升级、改权限、被篡改）就对不上，需要重新确认。
 > - `Kernel::trustInfo()` 返回 `{storedHash, currentHash}`，派生 `trusted()` / `needsConfirm()` / `changed()`。
-> - UI：首次启用或清单变更时弹确认框，逐条列出权限的**人话说明**（`chat.sendAsUser` →
+> - UI：首次启用或清单变更时弹确认框，逐条列出权限的**人话说明**（`ChatSendAsUser` →
 >   「以你的身份发送消息」），并显示清单指纹前 16 位供人工核对。
 > - 接入两个启动入口：插件面板的「启动」、菜单里的 `launch` 动作。
 > - 用户取消 → 不启动，面板提示「已取消启动：插件未被信任」。
@@ -589,7 +589,7 @@ maxLinesPerPlugin=2000
 | 进程 | 启动成功/失败；退出码回收；`Crashed` → backoff 重启；窗口内超配额 → `Failed` 熔断；强制退出序 |
 | 事件 | 订阅过滤（未订阅收不到）；单订阅者抛异常不影响其他；`Stopping` 后退订 |
 | 槽位 | 重复注册同一 slot 的排序；插件禁用后贡献撤销干净 |
-| 权限 | 未授权 → `-32003`；哈希变化触发重新确认；`fs.write:appdata` 越界写入被拒 |
+| 权限 | 未授权 → `-32003`；哈希变化触发重新确认；`FsWriteAppdata` 越界写入被拒 |
 
 **测试基建**：`xpr` 层全部只依赖 `Qt6Core`，`QCoreApplication` 即可测（不需要 offscreen）；进程类测试用 `client/tools/` 里新增的小假插件 exe，或用 `node -e` 临时脚本。
 
@@ -642,11 +642,11 @@ maxLinesPerPlugin=2000
 |---|---|---|
 | P1-1 `Ready(legacy)` 语义混叠 | ✅ 枚举含 `Legacy` / `NeedsRestart` / `Removed`，迁移逻辑已接入；legacy 插件超时后进 `Legacy` 而非假 Ready | M0.5 |
 | P1-2 权限从记录切拦截是破坏性变更 | 采纳：M4 先跑一个版本的**影子模式**（只记「本会被拒」），再开真拦截；清单加 `permissionsMode: strict/advisory` | M4 |
-| P1-3 `chat.send` 可冒充用户 | **部分采纳（待定，见下方「需要拍板」）**：权限名改为 `chat.sendAsUser` 并默认不授予；消息体强制带 `via: <pluginId>` 角标。是否 v1 直接只读留待主人决定 | M2 |
+| P1-3 `chat.send` 可冒充用户 | **部分采纳（待定，见下方「需要拍板」）**：权限名改为 `ChatSendAsUser` 并默认不授予；消息体强制带 `via: <pluginId>` 角标。是否 v1 直接只读留待主人决定 | M2 |
 | P1-4 payload 直接复用协议 body | 采纳：复用只是实现手段。契约冻结一份「插件可见字段子集」，派发前做白名单投影 | M2 |
 | P1-5 `requires.plugins` 无环检测 | ✅ 已实现：扫描后 DFS 三色标记检环，环上插件 `Rejected("循环依赖：A → B")`，其余插件不受影响 | M0 |
-| P1-6 工具条按钮没有 host→plugin 方法 | 采纳：补 `host.ui.action`，`actionId` 必须在 `contributes.menus[].id` 登记过才渲染 | M3 |
-| P1-7 `kv` 渲染器无 schema | 采纳：写死 `{panelId, kind:"kv", rows:[{label,value,level}]}`；首次可见才 `host.panel.pull`，禁止 Ready 阶段主动推 | M3 |
+| P1-6 工具条按钮没有 host→plugin 方法 | 采纳：补 `HostUiAction`，`actionId` 必须在 `contributes.menus[].id` 登记过才渲染 | M3 |
+| P1-7 `kv` 渲染器无 schema | 采纳：写死 `{panelId, kind:"kv", rows:[{label,value,level}]}`；首次可见才 `HostPanelPull`，禁止 Ready 阶段主动推 | M3 |
 | P1-8 M1 换进程模型后 UI 文案会骗人 | ✅ 已改：`pluginStateChanged(id,state,detail)` 驱动状态栏；`launch()` 注释与调用点都改为「已提交启动请求」 | M0.5 |
 
 ### 细节
@@ -667,14 +667,14 @@ maxLinesPerPlugin=2000
 
 ### 18.1 `chat.send` 在 v1 是否开放
 
-评审建议 v1 只读（`chat.history` / `conv.list`），把发消息推到 v2。后果是「收到消息自动回复」这类插件（M2 的 `pingpong` 示例）直接失去意义。
+评审建议 v1 只读（`ChatHistory` / `ConvList`），把发消息推到 v2。后果是「收到消息自动回复」这类插件（M2 的 `PingPong` 示例）直接失去意义。
 
 三档可选：
 
 | 档位 | 行为 | 代价 |
 |---|---|---|
 | A 只读 | 插件完全不能发消息 | 最安全，但示例插件与机器人场景全废 |
-| **B 默认不授予 + 角标（推荐）** | 保留 `chat.sendAsUser`，默认不授予；用户点名授权后，消息带 `via: <pluginId>` 角标，Hub 落库记一列 | 需要改协议加 `via` 字段与 Hub 落库列 |
+| **B 默认不授予 + 角标（推荐）** | 保留 `ChatSendAsUser`，默认不授予；用户点名授权后，消息带 `via: <pluginId>` 角标，Hub 落库记一列 | 需要改协议加 `via` 字段与 Hub 落库列 |
 | C 完全开放 | 与用户发消息无差别 | 插件可冒充同事说话，内网场景不可接受 |
 
 ### 18.2 是否把 M0 与 M1 合并

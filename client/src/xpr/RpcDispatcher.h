@@ -48,7 +48,7 @@ public:
                 const QJsonObject &params, RpcChannel *channel, const Manifest &manifest);
 
 signals:
-    /** ui.panel.update 暂存的数据，M3 的渲染器消费 */
+    /** UiPanelUpdate 暂存的数据，M3 的渲染器消费 */
     void panelUpdated(const QString &pluginId, const QJsonObject &payload);
 
     /** 插件调用 host.stop 请求停止自己 */

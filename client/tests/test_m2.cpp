@@ -65,8 +65,8 @@ static void testEventBusFiltersBySubscription()
     bus.flushNow();
 
     CHECK_EQ(got.size(), 2);
-    CHECK(got.contains(QStringLiteral("a:chat.message.inbound")));
-    CHECK(got.contains(QStringLiteral("b:presence.changed")));
+    CHECK(got.contains(QStringLiteral("a:ChatMessageInbound")));
+    CHECK(got.contains(QStringLiteral("b:PresenceChanged")));
 }
 
 static void testEventBusUnsubscribeStopsDelivery()
@@ -214,7 +214,7 @@ static void testRpcChatSendAsUser()
     disp.setCallbacks(host.callbacks());
     RpcChannel ch;
 
-    const Manifest m = manifestWith(QStringLiteral("pingpong"),
+    const Manifest m = manifestWith(QStringLiteral("PingPong"),
                                     {QString::fromLatin1(permissions::kChatSendAsUser)});
 
     QJsonObject params;
@@ -228,7 +228,7 @@ static void testRpcChatSendAsUser()
     CHECK_EQ(host.sendCount, 1);
     CHECK_EQ(host.lastConversation, QStringLiteral("#general"));
     CHECK_EQ(host.lastText, QStringLiteral("pong"));
-    CHECK_EQ(host.lastVia, QStringLiteral("pingpong")); // via 由内核强制注入
+    CHECK_EQ(host.lastVia, QStringLiteral("PingPong")); // via 由内核强制注入
 }
 
 static void testRpcMissingParams()
@@ -301,7 +301,7 @@ static void testRpcPermissionIsNoted()
     QObject::connect(&disp, &RpcDispatcher::permissionNoted,
                      [&](const QString &, const QString &perm) { noted = perm; });
 
-    // 清单里没声明 chat.read，但 M2 只记录不拦截
+    // 清单里没声明 ChatRead，但 M2 只记录不拦截
     const Manifest m = manifestWith(QStringLiteral("p"), {});
     dispatch(disp, ch, m, QString::fromLatin1(methods::kConvList), QJsonObject());
 
@@ -325,14 +325,14 @@ static void testRpcStatusBarSlotValidation()
              int(errors::kInvalidParams));
 
     QJsonObject good;
-    good.insert(QStringLiteral("slot"), QStringLiteral("statusbar.right"));
+    good.insert(QStringLiteral("slot"), QStringLiteral("StatusbarRight"));
     good.insert(QStringLiteral("text"), QStringLiteral("运行中"));
     dispatch(disp, ch, m, QString::fromLatin1(methods::kUiStatusBarSet), good);
     CHECK_EQ(host.lastStatusBarText, QStringLiteral("运行中"));
 }
 
 // ---------------------------------------------------------------------------
-// host.file.*（文件传输宿主代理，权限 file.transfer）
+// host.file.*（文件传输宿主代理，权限 FileTransfer）
 // ---------------------------------------------------------------------------
 
 static void testRpcFileRequiresPermission()
@@ -347,7 +347,7 @@ static void testRpcFileRequiresPermission()
     disp.setCallbacks(cb);
     RpcChannel ch;
 
-    // 清单只有别的权限、没授予 file.transfer：必须 -32003 + data.required
+    // 清单只有别的权限、没授予 FileTransfer：必须 -32003 + data.required
     const Manifest m = manifestWith(QStringLiteral("file-denied"),
                                     { QString::fromLatin1(permissions::kChatRead) });
     const QJsonObject reply =
@@ -355,7 +355,7 @@ static void testRpcFileRequiresPermission()
     const QJsonObject err = reply.value(QStringLiteral("error")).toObject();
     CHECK_EQ(err.value(QStringLiteral("code")).toInt(), int(errors::kPermissionDenied));
     CHECK_EQ(err.value(QStringLiteral("data")).toObject().value(QStringLiteral("required")).toString(),
-             QStringLiteral("file.transfer"));
+             QStringLiteral("FileTransfer"));
 }
 
 static void testRpcFileServiceAndDialogs()

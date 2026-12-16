@@ -40,7 +40,7 @@ enum class StdioMode
 struct MenuContribution
 {
     QString id;
-    QString slot = QStringLiteral("menu.services");
+    QString slot = QStringLiteral("MenuServices");
     QString label;
     QString action = QStringLiteral("launch");
     QString target;
@@ -50,7 +50,7 @@ struct MenuContribution
 struct PanelContribution
 {
     QString id;
-    QString slot = QStringLiteral("tabs.right");
+    QString slot = QStringLiteral("TabsRight");
     QString title;
     QString renderer = QStringLiteral("html"); // html / kv / builtin.manager / log
     QString file;                               // renderer=html 时相对插件目录

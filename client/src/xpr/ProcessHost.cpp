@@ -298,10 +298,10 @@ void ProcessHost::terminateUnresponsive()
 {
     if (!isRunning()) return;
     m_log->append(m_manifest.id,
-                  QStringLiteral("[内核] host.ping 连续无响应，判定失联，终止进程并重启"),
+                  QStringLiteral("[内核] HostPing 连续无响应，判定失联，终止进程并重启"),
                   true);
     m_userStopRequested = false;
-    setState(PluginState::Crashed, QStringLiteral("失联（host.ping 无响应）"));
+    setState(PluginState::Crashed, QStringLiteral("失联（HostPing 无响应）"));
     killProcessOnly();
 }
 
@@ -360,7 +360,7 @@ void ProcessHost::onStarted()
 {
     // 状态已由 start() 置为 Starting；Rpc 模式下此刻进入 Handshaking
     if (m_manifest.stdio == StdioMode::Rpc) {
-        setState(PluginState::Handshaking, QStringLiteral("等待 plugin.hello"));
+        setState(PluginState::Handshaking, QStringLiteral("等待 PluginHello"));
     }
 }
 
@@ -450,7 +450,7 @@ void ProcessHost::onReadyTimeout()
     if (m_manifest.stdio == StdioMode::Rpc) {
         // 声明了 rpc 却一直不握手：进程留着只会占资源，标终态失败并终止
         m_log->append(m_manifest.id,
-                      QStringLiteral("[内核] %1 ms 内未收到 plugin.hello，已终止")
+                      QStringLiteral("[内核] %1 ms 内未收到 PluginHello，已终止")
                           .arg(m_manifest.readyTimeoutMs), true);
         setState(PluginState::Failed, QStringLiteral("握手超时"));
         // 用 killProcessOnly（不是 killNow）：终态 Failed 由 onFinished 保持、不重启
@@ -466,7 +466,7 @@ bool ProcessHost::handleHello(const QJsonObject &params)
 {
     // 只接受一次握手：仅 Starting/Handshaking 状态下有效，重复 hello 一律忽略
     if (m_state != PluginState::Starting && m_state != PluginState::Handshaking) {
-        m_log->append(m_manifest.id, QStringLiteral("[内核] 重复的 plugin.hello，已忽略"));
+        m_log->append(m_manifest.id, QStringLiteral("[内核] 重复的 PluginHello，已忽略"));
         return false;
     }
 

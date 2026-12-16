@@ -111,7 +111,7 @@ Manifest validateManifest(Manifest m)
     if (m.runtimeType == RuntimeType::InProcess) {
         addCapability(&m.capabilities, QStringLiteral("builtin"));
     } else if (m.legacyType == QLatin1String("server")) {
-        addCapability(&m.capabilities, QStringLiteral("service.server"));
+        addCapability(&m.capabilities, QStringLiteral("ServiceServer"));
     } else if (m.legacyType == QLatin1String("tool")) {
         addCapability(&m.capabilities, QStringLiteral("tool"));
     }
@@ -120,7 +120,7 @@ Manifest validateManifest(Manifest m)
     if (m.legacyType.isEmpty()) {
         if (m.runtimeType == RuntimeType::InProcess) {
             m.legacyType = QStringLiteral("builtin");
-        } else if (m.capabilities.contains(QStringLiteral("service.server"))) {
+        } else if (m.capabilities.contains(QStringLiteral("ServiceServer"))) {
             m.legacyType = QStringLiteral("server");
         } else if (m.capabilities.contains(QStringLiteral("tool"))) {
             m.legacyType = QStringLiteral("tool");

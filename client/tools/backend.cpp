@@ -371,9 +371,9 @@ bool writeState(const std::wstring &path, DWORD pid, const HubConfig &c, int por
 //
 // 客户端内核以 stdio NDJSON JSON-RPC 驱动本程序（XPR_STDIO=rpc）：
 //   - stdout 只能写协议帧（JSON 行）；人类日志走 stderr（内核收进插件面板）
-//   - 启动后立刻发 plugin.hello 握手，并拉起 node + server/hub.js
+//   - 启动后立刻发 PluginHello 握手，并拉起 node + server/hub.js
 //     （子进程输出改写进 settings/hub.log，避免污染协议流）
-//   - 响应 host.ping / host.pipeline.invoke（一律 pass）/ host.shutdown
+//   - 响应 HostPing / HostPipelineInvoke（一律 pass）/ HostShutdown
 //   - 官方 Hub 暂不转发客户端事件；首次配置请在「服务端」菜单以控制台模式先运行一次
 // ---------------------------------------------------------------------------
 
@@ -516,8 +516,8 @@ int runRpcMode(const std::wstring &nodeExe, const std::wstring &hubJs)
 
     writeState(statePath, pi.dwProcessId, cfg, port);
 
-    // 握手（带 id 的请求；内核回 host.welcome，本程序无需等待即可继续）
-    rpcOut("{\"jsonrpc\":\"2.0\",\"id\":\"hello\",\"method\":\"plugin.hello\","
+    // 握手（带 id 的请求；内核回 HostWelcome，本程序无需等待即可继续）
+    rpcOut("{\"jsonrpc\":\"2.0\",\"id\":\"hello\",\"method\":\"PluginHello\","
            "\"params\":{\"apiVersion\":1,\"pluginVersion\":\"0.1.0\"}}");
 
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
@@ -551,25 +551,25 @@ int runRpcMode(const std::wstring &nodeExe, const std::wstring &hubJs)
             const std::string method = rpcStringField(line, "method");
             const std::string idToken = rpcIdToken(line);
 
-            if (method == "host.shutdown") {
-                rpcLog("收到 host.shutdown，停止服务");
+            if (method == "HostShutdown") {
+                rpcLog("收到 HostShutdown，停止服务");
                 stopRequested = true;
                 break;
             }
-            if (method == "host.ping") {
+            if (method == "HostPing") {
                 if (!idToken.empty()) {
                     rpcOut("{\"jsonrpc\":\"2.0\",\"id\":" + idToken + ",\"result\":{}}");
                 }
                 continue;
             }
-            if (method == "host.pipeline.invoke") {
+            if (method == "HostPipelineInvoke") {
                 if (!idToken.empty()) {
                     rpcOut("{\"jsonrpc\":\"2.0\",\"id\":" + idToken +
                            ",\"result\":{\"action\":\"pass\"}}");
                 }
                 continue;
             }
-            if (method == "host.event" || method == "host.welcome") {
+            if (method == "HostEvent" || method == "HostWelcome") {
                 continue;
             }
             if (!idToken.empty() && !method.empty()) {

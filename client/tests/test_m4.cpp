@@ -286,7 +286,7 @@ static void testPermissionDeniedWhenUntrusted()
     dispatcher.setTrustStore(&store);
 
     RpcChannel channel;
-    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h1"));
+    const Manifest m = makeManifest(QStringLiteral("ChatRead"), QStringLiteral("h1"));
 
     const QJsonObject reply = dispatchOnce(dispatcher, channel, m,
                                            QString::fromLatin1(methods::kConvList), QJsonObject());
@@ -303,7 +303,7 @@ static void testPermissionDeniedWithoutTrustStore()
     dispatcher.setCallbacks(countingCallbacks(&calls));
 
     RpcChannel channel;
-    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h1"));
+    const Manifest m = makeManifest(QStringLiteral("ChatRead"), QStringLiteral("h1"));
 
     const QJsonObject reply = dispatchOnce(dispatcher, channel, m,
                                            QString::fromLatin1(methods::kConvList), QJsonObject());
@@ -320,7 +320,7 @@ static void testPermissionGrantedAfterTrust()
     dispatcher.setCallbacks(countingCallbacks(&calls));
 
     MemoryTrustStore store;
-    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h1"));
+    const Manifest m = makeManifest(QStringLiteral("ChatRead"), QStringLiteral("h1"));
     TrustRecord rec;
     rec.hash = m.manifestHash;
     rec.grants = m.permissions;
@@ -343,7 +343,7 @@ static void testPermissionDeniedWhenManifestChanged()
     dispatcher.setCallbacks(countingCallbacks(&calls));
 
     MemoryTrustStore store;
-    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h-new"));
+    const Manifest m = makeManifest(QStringLiteral("ChatRead"), QStringLiteral("h-new"));
 
     // 用户信任的是旧清单
     TrustRecord rec;
@@ -368,11 +368,11 @@ static void testPermissionDeniedWhenNotGranted()
     dispatcher.setCallbacks(countingCallbacks(&calls));
 
     MemoryTrustStore store;
-    // 清单声明了 chat.read，但用户只授予了别的权限
-    const Manifest m = makeManifest(QStringLiteral("chat.read"), QStringLiteral("h1"));
+    // 清单声明了 ChatRead，但用户只授予了别的权限
+    const Manifest m = makeManifest(QStringLiteral("ChatRead"), QStringLiteral("h1"));
     TrustRecord rec;
     rec.hash = m.manifestHash;
-    rec.grants = QStringList{QStringLiteral("notify")};
+    rec.grants = QStringList{QStringLiteral("Notify")};
     store.save(m.id, rec);
     dispatcher.setTrustStore(&store);
 

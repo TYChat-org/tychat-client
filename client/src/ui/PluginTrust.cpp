@@ -17,18 +17,18 @@ QString permissionLabel(const QString &permission)
     // 带参数的权限（如 net.listen:8418）先取前缀
     const QString key = permission.section(QLatin1Char(':'), 0, 0);
 
-    if (key == QLatin1String("fs.read:plugin")) return QStringLiteral("读取自身插件目录");
-    if (key == QLatin1String("net.listen")) return QStringLiteral("在网络上监听端口");
-    if (key == QLatin1String("net.connect")) return QStringLiteral("主动连接网络");
-    if (key == QLatin1String("chat.read")) return QStringLiteral("读取会话列表与历史消息");
-    if (key == QLatin1String("chat.sendAsUser")) return QStringLiteral("以你的身份发送消息");
-    if (key == QLatin1String("notify")) return QStringLiteral("弹出桌面通知");
-    if (key == QLatin1String("file.transfer")) return QStringLiteral("传输文件（上传 / 下载 / 发送文件）");
-    if (key == QLatin1String("process.spawn")) return QStringLiteral("启动子进程");
-    if (key == QLatin1String("clipboard")) return QStringLiteral("读写剪贴板");
+    if (key == QLatin1String("FsReadPlugin")) return QStringLiteral("读取自身插件目录");
+    if (key == QLatin1String("NetListen")) return QStringLiteral("在网络上监听端口");
+    if (key == QLatin1String("NetConnect")) return QStringLiteral("主动连接网络");
+    if (key == QLatin1String("ChatRead")) return QStringLiteral("读取会话列表与历史消息");
+    if (key == QLatin1String("ChatSendAsUser")) return QStringLiteral("以你的身份发送消息");
+    if (key == QLatin1String("Notify")) return QStringLiteral("弹出桌面通知");
+    if (key == QLatin1String("FileTransfer")) return QStringLiteral("传输文件（上传 / 下载 / 发送文件）");
+    if (key == QLatin1String("ProcessSpawn")) return QStringLiteral("启动子进程");
+    if (key == QLatin1String("Clipboard")) return QStringLiteral("读写剪贴板");
 
-    if (permission == QLatin1String("fs.read:appdata")) return QStringLiteral("读取插件数据目录");
-    if (permission == QLatin1String("fs.write:appdata")) return QStringLiteral("写入插件数据目录");
+    if (permission == QLatin1String("FsReadAppdata")) return QStringLiteral("读取插件数据目录");
+    if (permission == QLatin1String("FsWriteAppdata")) return QStringLiteral("写入插件数据目录");
 
     return permission;
 }
@@ -108,10 +108,10 @@ bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString
             auto *cb = new QCheckBox(label == p ? p
                                                 : QStringLiteral("%1  (%2)").arg(label, p),
                                      group);
-            // 默认策略：chat.sendAsUser（以用户身份发消息）默认不勾选，需用户显式勾选；
+            // 默认策略：ChatSendAsUser（以用户身份发消息）默认不勾选，需用户显式勾选；
             // 若传入了已有授权列表（修改授权），则按已有授权预勾选
             const bool checked =
-                preselected ? preselected->contains(p) : (p != QLatin1String("chat.sendAsUser"));
+                preselected ? preselected->contains(p) : (p != QLatin1String("ChatSendAsUser"));
             cb->setChecked(checked);
             form->addWidget(cb);
             boxes.append(cb);

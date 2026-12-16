@@ -32,7 +32,7 @@ void parseMenus(const QJsonArray &arr, const QString &pluginId, QList<MenuContri
         item.action = trimmedString(mo, QStringLiteral("action"));
         item.target = mo.value(QStringLiteral("target")).toString();
 
-        if (item.slot.isEmpty()) item.slot = QStringLiteral("menu.services");
+        if (item.slot.isEmpty()) item.slot = QStringLiteral("MenuServices");
         if (item.action.isEmpty()) item.action = QStringLiteral("launch");
         if (item.label.isEmpty()) continue;
         if (item.label.size() > 64) item.label = item.label.left(64);
@@ -61,7 +61,7 @@ void parsePanel(const QJsonObject &po, const QString &pluginId, QList<PanelContr
     if (renderer.isEmpty()) renderer = QStringLiteral("html");
 
     panel.renderer = renderer;
-    if (panel.slot.isEmpty()) panel.slot = QStringLiteral("tabs.right");
+    if (panel.slot.isEmpty()) panel.slot = QStringLiteral("TabsRight");
     if (panel.id.isEmpty()) panel.id = QStringLiteral("%1.panel").arg(pluginId);
 
     // title 为空时由校验器回填为插件名

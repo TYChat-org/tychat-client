@@ -13,7 +13,7 @@ Pipeline::Pipeline(QObject *parent)
 
 QString Pipeline::stageName(Stage stage)
 {
-    return stage == Stage::Inbound ? QStringLiteral("inbound") : QStringLiteral("outbound");
+    return stage == Stage::Inbound ? QStringLiteral("Inbound") : QStringLiteral("Outbound");
 }
 
 void Pipeline::setParticipantProvider(ParticipantProvider provider)

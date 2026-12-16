@@ -25,7 +25,7 @@ QString formatTrustPrompt(const PluginInfo &plugin, const QString &currentHash, 
  *
  * @param selectedPermissions 非空时：返回用户勾选的权限列表（未勾选的不授予）
  * @param preselected         非空时：按这份列表预勾选（修改授权场景）；
- *                            为空则默认勾选除 chat.sendAsUser 外的全部权限
+ *                            为空则默认勾选除 ChatSendAsUser 外的全部权限
  * @param parent 可为空（测试/无界面场景）
  */
 bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString &currentHash,

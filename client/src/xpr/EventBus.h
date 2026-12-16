@@ -51,7 +51,7 @@ public:
     static constexpr int kMaxQueued = 512;
 
 signals:
-    /** 某插件应收到一条事件（由 Kernel 编码成 host.event 写入通道） */
+    /** 某插件应收到一条事件（由 Kernel 编码成 HostEvent 写入通道） */
     void deliver(const QString &pluginId, const QString &topic, const QJsonObject &payload);
 
 private slots:

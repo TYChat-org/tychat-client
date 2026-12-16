@@ -59,8 +59,8 @@ static void testFrameSingleLine()
     QObject::connect(&ch, &RpcChannel::notification,
                      [&](const QString &method, const QJsonObject &) { got = method; });
 
-    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"method\":\"host.ping\"}\n"));
-    CHECK_EQ(got, QStringLiteral("host.ping"));
+    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"method\":\"HostPing\"}\n"));
+    CHECK_EQ(got, QStringLiteral("HostPing"));
 }
 
 static void testFrameAcrossChunks()
@@ -72,7 +72,7 @@ static void testFrameAcrossChunks()
 
     ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"met"));
     CHECK_EQ(count, 0);
-    ch.feed(QByteArray("hod\":\"host.ping\"}\n"));
+    ch.feed(QByteArray("hod\":\"HostPing\"}\n"));
     CHECK_EQ(count, 1);
 }
 
@@ -108,8 +108,8 @@ static void testRequestDetection()
                          id = i;
                      });
 
-    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"host.ping\",\"params\":{}}\n"));
-    CHECK_EQ(method, QStringLiteral("host.ping"));
+    ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"HostPing\",\"params\":{}}\n"));
+    CHECK_EQ(method, QStringLiteral("HostPing"));
     CHECK_EQ(id.toInt(), 7);
 }
 
@@ -120,7 +120,7 @@ static void testResponsePairing()
     QObject::connect(&ch, &RpcChannel::callSucceeded,
                      [&](int callId, const QJsonValue &) { okId = callId; });
 
-    const int callId = ch.call(QStringLiteral("host.ping"), {}, 5000);
+    const int callId = ch.call(QStringLiteral("HostPing"), {}, 5000);
     CHECK_EQ(ch.pendingCount(), 1);
 
     ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n"));
@@ -135,7 +135,7 @@ static void testResponseError()
     QObject::connect(&ch, &RpcChannel::callFailed,
                      [&](int, int c, const QString &) { code = c; });
 
-    ch.call(QStringLiteral("chat.history"), {}, 5000);
+    ch.call(QStringLiteral("ChatHistory"), {}, 5000);
     ch.feed(QByteArray("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32003,\"message\":\"no\"}}\n"));
     CHECK_EQ(code, -32003);
 }
@@ -147,7 +147,7 @@ static void testCallTimeout()
     QObject::connect(&ch, &RpcChannel::callFailed,
                      [&](int, int c, const QString &) { code = c; });
 
-    ch.call(QStringLiteral("host.ping"), {}, 30);
+    ch.call(QStringLiteral("HostPing"), {}, 30);
 
     QEventLoop loop;
     QObject::connect(&ch, &RpcChannel::callFailed, &loop, [&] { loop.quit(); });
@@ -322,7 +322,7 @@ static void printSpawnDiagnostics()
 static void testPingpongEndToEnd()
 {
     const QString script = QDir(QCoreApplication::applicationDirPath())
-                               .absoluteFilePath(QStringLiteral("../../../examples/ExPlugin/pingpong/main.cjs"));
+                               .absoluteFilePath(QStringLiteral("../../../examples/ExPlugin/PingPong/main.cjs"));
     if (!QFileInfo::exists(script)) {
         std::printf("[rpc] 跳过端到端测试（找不到示例插件）\n");
         return;
@@ -362,17 +362,17 @@ static void testPingpongEndToEnd()
         return false;
     };
 
-    // 1. 插件启动后应主动发 plugin.hello
+    // 1. 插件启动后应主动发 PluginHello
     const bool gotHello = waitFor([&] {
         for (const QString &l : lines) {
-            if (l.contains(QStringLiteral("plugin.hello"))) return true;
+            if (l.contains(QStringLiteral("PluginHello"))) return true;
         }
         return false;
     }, 4000);
     CHECK(gotHello);
 
-    // 2. 内核回 host.welcome
-    proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"host.welcome\","
+    // 2. 内核回 HostWelcome
+    proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"HostWelcome\","
                "\"params\":{\"apiVersion\":1}}\n");
 
     // 3. 推一条 !ping 入站事件
@@ -387,21 +387,21 @@ static void testPingpongEndToEnd()
     payload.insert(QStringLiteral("message"), message);
 
     QJsonObject params;
-    params.insert(QStringLiteral("topic"), QStringLiteral("chat.message.inbound"));
+    params.insert(QStringLiteral("topic"), QStringLiteral("ChatMessageInbound"));
     params.insert(QStringLiteral("payload"), payload);
 
     QJsonObject event;
     event.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
-    event.insert(QStringLiteral("method"), QStringLiteral("host.event"));
+    event.insert(QStringLiteral("method"), QStringLiteral("HostEvent"));
     event.insert(QStringLiteral("params"), params);
 
     proc.write(QJsonDocument(event).toJson(QJsonDocument::Compact));
     proc.write("\n");
 
-    // 4. 插件应调用 chat.sendAsUser 回 pong
+    // 4. 插件应调用 ChatSendAsUser 回 pong
     const bool gotSend = waitFor([&] {
         for (const QString &l : lines) {
-            if (l.contains(QStringLiteral("chat.sendAsUser"))) return true;
+            if (l.contains(QStringLiteral("ChatSendAsUser"))) return true;
         }
         return false;
     }, 4000);
@@ -409,7 +409,7 @@ static void testPingpongEndToEnd()
 
     bool foundPong = false;
     for (const QString &l : lines) {
-        if (!l.contains(QStringLiteral("chat.sendAsUser"))) continue;
+        if (!l.contains(QStringLiteral("ChatSendAsUser"))) continue;
         const QJsonObject req = QJsonDocument::fromJson(l.toUtf8()).object();
         const QJsonObject p = req.value(QStringLiteral("params")).toObject();
         if (p.value(QStringLiteral("text")).toString() == QStringLiteral("pong")
@@ -447,7 +447,7 @@ static void testSdkPluginEndToEnd()
         QStringLiteral(
             "const { connect } = require('%1');\n"
             "const host = connect();\n"
-            "host.on('chat.message.inbound', (payload) => {\n"
+            "host.on('ChatMessageInbound', (payload) => {\n"
             "  const m = payload.message;\n"
             "  if (!m || m.text !== '!ping') return;\n"
             "  host.chat.send(m.conversationId, 'sdk-pong').catch(() => {});\n"
@@ -496,16 +496,16 @@ static void testSdkPluginEndToEnd()
         return false;
     };
 
-    // SDK 启动即发 plugin.hello
+    // SDK 启动即发 PluginHello
     CHECK(waitFor([&] {
         for (const QString &l : lines) {
-            if (l.contains(QStringLiteral("plugin.hello"))) return true;
+            if (l.contains(QStringLiteral("PluginHello"))) return true;
         }
         return false;
     }, 4000));
 
     // 内核回 welcome
-    proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"host.welcome\","
+    proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"HostWelcome\","
                "\"params\":{\"apiVersion\":1,\"pluginId\":\"sdktest\"}}\n");
 
     // 推一条事件
@@ -518,12 +518,12 @@ static void testSdkPluginEndToEnd()
     payload.insert(QStringLiteral("message"), message);
 
     QJsonObject params;
-    params.insert(QStringLiteral("topic"), QStringLiteral("chat.message.inbound"));
+    params.insert(QStringLiteral("topic"), QStringLiteral("ChatMessageInbound"));
     params.insert(QStringLiteral("payload"), payload);
 
     QJsonObject event;
     event.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
-    event.insert(QStringLiteral("method"), QStringLiteral("host.event"));
+    event.insert(QStringLiteral("method"), QStringLiteral("HostEvent"));
     event.insert(QStringLiteral("params"), params);
 
     proc.write(QJsonDocument(event).toJson(QJsonDocument::Compact));
@@ -532,14 +532,14 @@ static void testSdkPluginEndToEnd()
     // SDK 应通过 chat.send 回 sdk-pong
     CHECK(waitFor([&] {
         for (const QString &l : lines) {
-            if (l.contains(QStringLiteral("chat.sendAsUser"))) return true;
+            if (l.contains(QStringLiteral("ChatSendAsUser"))) return true;
         }
         return false;
     }, 4000));
 
     bool found = false;
     for (const QString &l : lines) {
-        if (!l.contains(QStringLiteral("chat.sendAsUser"))) continue;
+        if (!l.contains(QStringLiteral("ChatSendAsUser"))) continue;
         const QJsonObject req = QJsonDocument::fromJson(l.toUtf8()).object();
         const QJsonObject p = req.value(QStringLiteral("params")).toObject();
         if (p.value(QStringLiteral("text")).toString() == QStringLiteral("sdk-pong")) found = true;
@@ -552,10 +552,10 @@ static void testSdkPluginEndToEnd()
 }
 
 /**
- * 端到端：host.pipeline.invoke 往返。
+ * 端到端：HostPipelineInvoke 往返。
  *
  * 用 SDK 写一个只做 outbound 改写的插件，验证
- *   内核 → 插件（host.pipeline.invoke）→ 回包（action/message）
+ *   内核 → 插件（HostPipelineInvoke）→ 回包（action/message）
  * 这条链路在真实进程上成立。
  */
 static void testPipelineInvokeEndToEnd()
@@ -625,8 +625,8 @@ static void testPipelineInvokeEndToEnd()
             buffer.remove(0, nl + 1);
 
             // 逐行判定：hello 那行随后会被 channel 消费，不能事后在 buffer 里找
-            if (!welcomed && line.contains("plugin.hello")) {
-                proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"host.welcome\","
+            if (!welcomed && line.contains("PluginHello")) {
+                proc.write("{\"jsonrpc\":\"2.0\",\"method\":\"HostWelcome\","
                            "\"params\":{\"apiVersion\":1,\"pluginId\":\"pipetest\"}}\n");
                 welcomed = true;
             }
@@ -856,7 +856,7 @@ static void testHandshakeTimeoutStaysFailed()
     CHECK(!restarted);
 }
 
-/** host.ping 连续无响应达到阈值后：失联 → Crashed（并进入重启/熔断流程） */
+/** HostPing 连续无响应达到阈值后：失联 → Crashed（并进入重启/熔断流程） */
 static void testUnresponsiveGoesToCrashed()
 {
     if (!canSpawnProcess()) return;
@@ -883,7 +883,7 @@ static void testUnresponsiveGoesToCrashed()
 
 /**
  * 握手校验：
- *   1) 文档/示例写法（带 id 的请求 plugin.hello）也能完成握手，重复 hello 被忽略
+ *   1) 文档/示例写法（带 id 的请求 PluginHello）也能完成握手，重复 hello 被忽略
  *   2) apiVersion 不兼容的握手被拒绝 → Failed
  */
 static void testHelloRequestHandshake()
@@ -906,9 +906,9 @@ static void testHelloRequestHandshake()
 const apiVersion = Number(process.argv[2] || 1);
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 // 握手的文档/示例写法：带 id 的请求
-send({ jsonrpc: '2.0', id: 'hello', method: 'plugin.hello', params: { apiVersion, pluginVersion: '1.0.0' } });
+send({ jsonrpc: '2.0', id: 'hello', method: 'PluginHello', params: { apiVersion, pluginVersion: '1.0.0' } });
 // 重复握手应被忽略
-setTimeout(() => send({ jsonrpc: '2.0', id: 'hello2', method: 'plugin.hello', params: { apiVersion: 1 } }), 80);
+setTimeout(() => send({ jsonrpc: '2.0', id: 'hello2', method: 'PluginHello', params: { apiVersion: 1 } }), 80);
 setTimeout(() => process.exit(0), 350);
 )JS");
     f.close();

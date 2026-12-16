@@ -93,7 +93,7 @@ public:
     bool start(const QString &id, QString *error = nullptr);
     bool startByDir(const QString &dir, QString *error = nullptr);
 
-    /** 优雅停止：host.shutdown → terminate → kill */
+    /** 优雅停止：HostShutdown → terminate → kill */
     void stop(const QString &id);
 
     /** 立即杀死后重新启动 */
@@ -121,7 +121,7 @@ public:
 
     EventBus *eventBus() const { return m_bus; }
 
-    /** 插件通过 ui.panel.update 推送的面板数据；无数据时返回空对象 */
+    /** 插件通过 UiPanelUpdate 推送的面板数据；无数据时返回空对象 */
     QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
 
     // ---- 消息管道（M4）----
@@ -182,7 +182,7 @@ signals:
     void pluginLogAppended(const QString &id, const QString &line, bool isError);
     void pluginHandshaked(const QString &id, const QJsonObject &hello);
 
-    /** 插件通过 ui.panel.update 推送的面板数据（M3 渲染器消费） */
+    /** 插件通过 UiPanelUpdate 推送的面板数据（M3 渲染器消费） */
     void panelUpdated(const QString &pluginId, const QJsonObject &payload);
 
 public:
@@ -207,13 +207,13 @@ private:
     void handlePluginNotification(const QString &id, const QString &method, const QJsonObject &params);
     void updateState(const QString &id, PluginState state);
 
-    /** 握手完成：订阅事件、下发 host.welcome */
+    /** 握手完成：订阅事件、下发 HostWelcome */
     void onHandshake(const QString &id, const QJsonObject &hello);
 
-    /** 把总线事件编码成 host.event 写入插件通道 */
+    /** 把总线事件编码成 HostEvent 写入插件通道 */
     void deliverEvent(const QString &pluginId, const QString &topic, const QJsonObject &payload);
 
-    /** ui.panel.update 落地：存数据 + 转发信号 */
+    /** UiPanelUpdate 落地：存数据 + 转发信号 */
     void onPanelUpdated(const QString &pluginId, const QJsonObject &payload);
 
     /** 该阶段按 priority 排好序的参与插件 */
@@ -228,7 +228,7 @@ private:
     void onRpcCallFinished(const QString &pluginId, int callId, const QJsonValue &result,
                            int code, const QString &message);
 
-    /** 对已握手的插件发存活检查（host.ping） */
+    /** 对已握手的插件发存活检查（HostPing） */
     void pingReadyPlugins();
 
     /** 枚举 ExPlugin 下的候选插件目录（主线程，只做目录列举） */
@@ -259,7 +259,7 @@ private:
     QHash<QString, std::function<void(bool, const QJsonObject &)>> m_calls;
     QTimer *m_pingTimer = nullptr;
 
-    /** host.ping 连续失败计数（达到阈值判定失联并触发重启/熔断） */
+    /** HostPing 连续失败计数（达到阈值判定失联并触发重启/熔断） */
     QHash<QString, int> m_pingFailures;
 
     /** restart() 请求：等进程优雅停止后自动重新 start */
