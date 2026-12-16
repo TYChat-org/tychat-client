@@ -334,7 +334,7 @@ static QString resolveTestAsset(const char *envName, const QString &repoRelative
     const QString repo = bin.absoluteFilePath(QStringLiteral("../../../") + repoRelative);
     if (QFileInfo::exists(repo)) return repo;
     const QString fixture =
-        bin.absoluteFilePath(QStringLiteral("../../../client/tests/fixtures/") + fixtureRelative);
+        bin.absoluteFilePath(QStringLiteral("../../../tests/fixtures/") + fixtureRelative);
     if (QFileInfo::exists(fixture)) return fixture;
     return QString();
 }

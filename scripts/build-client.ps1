@@ -26,8 +26,8 @@
     只编译协议层单元测试（tests/ + src/core/），产出 tychat-tests.exe。
 
 .PARAMETER SharedDir
-    共享契约头目录的 include 路径（相对 client/ 工作目录，默认
-    ../third_party/tychat-protocol/shared，即协议 submodule）。
+    共享契约头目录的 include 路径（相对仓库根目录，默认
+    third_party/tychat-protocol/shared，即协议 submodule）。
 
 .EXAMPLE
     pwsh -NoProfile -File scripts\build-client.ps1 -Clean
@@ -36,7 +36,7 @@
 param(
     [string]$QtDir    = 'D:\Qt\6.8.3\mingw_64',
     [string]$MingwDir = 'D:\Qt\Tools\mingw1310_64',
-    [string]$SharedDir = '../third_party/tychat-protocol/shared',
+    [string]$SharedDir = 'third_party/tychat-protocol/shared',
     [switch]$Clean,
     [switch]$Test,
     [switch]$Tool,
@@ -56,7 +56,7 @@ $isBackend = [bool]$Backend
 # 工具链
 # ---------------------------------------------------------------------------
 $Root      = Split-Path -Parent $PSScriptRoot
-$ClientDir = Join-Path $Root 'client'
+$ClientDir = $Root
 
 # ---------------------------------------------------------------------------
 # 并发构建保护
@@ -116,15 +116,15 @@ foreach ($toolPath in @($Gpp, $Windres, $Moc)) {
 }
 if (-not (Test-Path $ClientDir)) { throw "找不到客户端目录: $ClientDir" }
 
-# 关键：工作目录切到 client/，之后一切路径相对这里且不含中文
+# 关键：工作目录切到仓库根，之后一切路径相对这里且不含中文
 Set-Location $ClientDir
 
-$BuildRel = '../build/client'
-$ObjRel   = if ($isBackend) { '../build/client/obj-backend' }
-            elseif ($isTool) { '../build/client/obj-tool' }
-            elseif ($isTest) { '../build/client/obj-test' }
-            else { '../build/client/obj' }
-$BinRel   = '../build/client/bin'
+$BuildRel = 'build/client'
+$ObjRel   = if ($isBackend) { 'build/client/obj-backend' }
+            elseif ($isTool) { 'build/client/obj-tool' }
+            elseif ($isTest) { 'build/client/obj-test' }
+            else { 'build/client/obj' }
+$BinRel   = 'build/client/bin'
 
 if ($Clean -and (Test-Path $BuildRel)) {
     Remove-Item -Recurse -Force $BuildRel

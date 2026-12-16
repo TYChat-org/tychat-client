@@ -1,0 +1,32 @@
+# 构建产物
+/build/
+*.o
+*.obj
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+ui_*.h
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+*.pro.user
+*.qmake.stash
+
+# 运行时数据
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# 依赖与缓存
+node_modules/
+.cache/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,3 @@
+[submodule "third_party/tychat-protocol"]
+	path = third_party/tychat-protocol
+	url = https://github.com/TYChat-org/tychat-protocol.git
