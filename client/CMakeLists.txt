@@ -15,6 +15,9 @@ cmake_minimum_required(VERSION 3.16)
 
 project(TYChat VERSION 0.1.0 LANGUAGES CXX)
 
+# 共享契约头（shared/plugin-api.h）。拆仓后指向 tychat-protocol submodule。
+set(TYCHAT_SHARED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shared" CACHE PATH "共享契约头文件目录")
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -49,7 +52,7 @@ qt_add_executable(tychat WIN32 ${TYCHAT_COMMON_SOURCES})
 target_include_directories(tychat PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../shared"
+    "${TYCHAT_SHARED_DIR}"
 )
 
 target_link_libraries(tychat PRIVATE

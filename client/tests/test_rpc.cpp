@@ -319,12 +319,33 @@ static void printSpawnDiagnostics()
 // 端到端：真实示例插件（Node）跑完整协议闭环
 // ---------------------------------------------------------------------------
 
+/**
+ * 定位测试资源：环境变量优先 → 仓内正式位置（拆仓前）→ 客户端测试夹具（拆仓后自包含）。
+ * 夹具副本由 scripts/check-fixtures.mjs 与正式文件比对，防止漂移。
+ */
+static QString resolveTestAsset(const char *envName, const QString &repoRelative,
+                                const QString &fixtureRelative)
+{
+    if (const QByteArray env = qgetenv(envName); !env.isEmpty()) {
+        const QString p = QString::fromLocal8Bit(env);
+        if (QFileInfo::exists(p)) return p;
+    }
+    const QDir bin(QCoreApplication::applicationDirPath());
+    const QString repo = bin.absoluteFilePath(QStringLiteral("../../../") + repoRelative);
+    if (QFileInfo::exists(repo)) return repo;
+    const QString fixture =
+        bin.absoluteFilePath(QStringLiteral("../../../client/tests/fixtures/") + fixtureRelative);
+    if (QFileInfo::exists(fixture)) return fixture;
+    return QString();
+}
+
 static void testPingpongEndToEnd()
 {
-    const QString script = QDir(QCoreApplication::applicationDirPath())
-                               .absoluteFilePath(QStringLiteral("../../../examples/ExPlugin/PingPong/main.cjs"));
-    if (!QFileInfo::exists(script)) {
-        std::printf("[rpc] 跳过端到端测试（找不到示例插件）\n");
+    const QString script = resolveTestAsset("TYCHAT_PINGPONG_PLUGIN",
+                                            QStringLiteral("examples/ExPlugin/PingPong/main.cjs"),
+                                            QStringLiteral("pingpong/main.cjs"));
+    if (script.isEmpty()) {
+        std::printf("[rpc] 跳过端到端测试（找不到示例插件或夹具）\n");
         return;
     }
 
@@ -431,10 +452,11 @@ static void testPingpongEndToEnd()
  */
 static void testSdkPluginEndToEnd()
 {
-    const QString sdkPath = QDir(QCoreApplication::applicationDirPath())
-                                .absoluteFilePath(QStringLiteral("../../../sdk/node/xpr.cjs"));
-    if (!QFileInfo::exists(sdkPath)) {
-        std::printf("[rpc] 跳过 SDK 端到端（找不到 sdk/node/xpr.cjs）\n");
+    const QString sdkPath = resolveTestAsset("TYCHAT_SDK_XPR",
+                                             QStringLiteral("sdk/node/xpr.cjs"),
+                                             QStringLiteral("sdk/xpr.cjs"));
+    if (sdkPath.isEmpty()) {
+        std::printf("[rpc] 跳过 SDK 端到端（找不到 sdk/node/xpr.cjs 或夹具）\n");
         return;
     }
 
@@ -560,10 +582,11 @@ static void testSdkPluginEndToEnd()
  */
 static void testPipelineInvokeEndToEnd()
 {
-    const QString sdkPath = QDir(QCoreApplication::applicationDirPath())
-                                .absoluteFilePath(QStringLiteral("../../../sdk/node/xpr.cjs"));
-    if (!QFileInfo::exists(sdkPath)) {
-        std::printf("[rpc] 跳过管道端到端（找不到 SDK）\n");
+    const QString sdkPath = resolveTestAsset("TYCHAT_SDK_XPR",
+                                             QStringLiteral("sdk/node/xpr.cjs"),
+                                             QStringLiteral("sdk/xpr.cjs"));
+    if (sdkPath.isEmpty()) {
+        std::printf("[rpc] 跳过管道端到端（找不到 SDK 或夹具）\n");
         return;
     }
 
@@ -576,7 +599,7 @@ static void testPipelineInvokeEndToEnd()
         QStringLiteral(
             "const { connect } = require('%1');\n"
             "const host = connect();\n"
-            "host.onPipeline('outbound', (message) => ({\n"
+            "host.onPipeline('Outbound', (message) => ({\n"
             "  action: 'replace',\n"
             "  message: { ...message, text: message.text + ' [signed]' },\n"
             "}));\n")
@@ -647,7 +670,7 @@ static void testPipelineInvokeEndToEnd()
     message.insert(QStringLiteral("text"), QStringLiteral("hello"));
 
     QJsonObject params;
-    params.insert(QStringLiteral("stage"), QStringLiteral("outbound"));
+    params.insert(QStringLiteral("stage"), QStringLiteral("Outbound"));
     params.insert(QStringLiteral("message"), message);
 
     channel.call(QString::fromLatin1(methods::kHostPipelineInvoke), params, 2000);
