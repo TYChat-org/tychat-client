@@ -64,6 +64,7 @@ private:
     void buildUi();
     void wireSignals();
     void setupTray();
+    void setupConnectionMenu();
     void setupPluginMenu();
     void refreshPluginMenu();
     void runPluginMenuAction(const tychat::PluginInfo &plugin, const tychat::PluginMenuItem &item);
@@ -84,6 +85,7 @@ private:
     PluginManager *m_plugins = nullptr;
     PanelRendererRegistry *m_renderers = nullptr;
     FileClient *m_files = nullptr;
+    QMenu *m_connectMenu = nullptr;
     QMenu *m_serviceMenu = nullptr;
     /** 插件贡献的独立顶级菜单（标题 → 菜单），刷新时整组重建 */
     QList<QMenu *> m_pluginTopMenus;

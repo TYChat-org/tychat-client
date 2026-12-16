@@ -287,6 +287,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildUi();
     wireSignals();
     setupTray();
+    setupConnectionMenu();
     setupPluginMenu();
     setupPluginPanels();
 
@@ -339,7 +340,8 @@ MainWindow::MainWindow(QWidget *parent)
     if (appIcon.isNull()) appIcon = makeAppIcon();
     setWindowIcon(appIcon);
 
-    QTimer::singleShot(0, this, &MainWindow::openLogin);
+    // 启动时不再自动弹登录框：主窗口直接进入离线状态，
+    // 用户从「连接 → 连接服务器…」主动发起连接。
 }
 
 MainWindow::~MainWindow() = default;
@@ -371,7 +373,7 @@ void MainWindow::buildUi()
     m_convList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     leftLayout->addWidget(m_convList, 1);
 
-    m_statusLabel = new QLabel(QStringLiteral("未连接"), leftPanel);
+    m_statusLabel = new QLabel(QStringLiteral("未连接 · 从「连接」菜单连接服务器"), leftPanel);
     m_statusLabel->setProperty("role", "dim");
     leftLayout->addWidget(m_statusLabel);
 
@@ -511,6 +513,28 @@ void MainWindow::setupTray()
     });
 
     m_tray->show();
+}
+
+void MainWindow::setupConnectionMenu()
+{
+    QMenuBar *bar = menuBar();
+    if (!bar) return;
+
+    m_connectMenu = bar->addMenu(QStringLiteral("连接"));
+    m_connectMenu->addAction(QStringLiteral("连接服务器…"), this, &MainWindow::openLogin);
+
+    m_connectMenu->addAction(QStringLiteral("断开连接"), this, [this] {
+        if (m_net->state() == NetClient::State::Idle) {
+            setStatusText(QStringLiteral("当前未连接"));
+            return;
+        }
+        m_net->disconnectFromHost();
+        setWindowTitle(QStringLiteral("TYChat"));
+        setStatusText(QStringLiteral("未连接 · 从「连接」菜单连接服务器"));
+    });
+
+    m_connectMenu->addSeparator();
+    m_connectMenu->addAction(QStringLiteral("退出"), this, [] { QCoreApplication::quit(); });
 }
 
 void MainWindow::setupPluginMenu()
@@ -837,11 +861,17 @@ void MainWindow::notifyNewMessage(const QString &channel, const Message &msg)
 
 void MainWindow::openLogin()
 {
+    // 已连接时先断开再重新登录（换服务器 / 换账号）
+    if (m_net->state() != NetClient::State::Idle &&
+        m_net->state() != NetClient::State::Closed) {
+        m_net->disconnectFromHost();
+    }
+
     LoginDialog dlg(this);
     QTimer::singleShot(120, &dlg, [&dlg] { dlg.startDiscovery(); });
 
     if (dlg.exec() != QDialog::Accepted) {
-        if (!m_net->isReady()) close();
+        // 取消：留在主窗口的离线状态，不退出程序
         return;
     }
 
@@ -921,7 +951,7 @@ void MainWindow::onStateChanged(NetClient::State state)
         setStatusText(QStringLiteral("连接中断，正在重连…"));
         break;
     case NetClient::State::Closed:
-        setStatusText(QStringLiteral("已断开"));
+        setStatusText(QStringLiteral("未连接 · 从「连接」菜单连接服务器"));
         break;
     default:
         break;
