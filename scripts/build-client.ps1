@@ -26,8 +26,8 @@
     只编译协议层单元测试（tests/ + src/core/），产出 tychat-tests.exe。
 
 .PARAMETER SharedDir
-    共享契约头目录的 include 路径（相对 client/ 工作目录，默认 ../shared）。
-    拆仓后可指向协议 submodule，例如 third_party/tychat-protocol。
+    共享契约头目录的 include 路径（相对 client/ 工作目录，默认
+    ../third_party/tychat-protocol/shared，即协议 submodule）。
 
 .EXAMPLE
     pwsh -NoProfile -File scripts\build-client.ps1 -Clean
@@ -36,7 +36,7 @@
 param(
     [string]$QtDir    = 'D:\Qt\6.8.3\mingw_64',
     [string]$MingwDir = 'D:\Qt\Tools\mingw1310_64',
-    [string]$SharedDir = '../shared',
+    [string]$SharedDir = '../third_party/tychat-protocol/shared',
     [switch]$Clean,
     [switch]$Test,
     [switch]$Tool,
