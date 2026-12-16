@@ -39,10 +39,7 @@ private slots:
     void onToggle();
     void onBackup();
     void onRestore();
-    void onDelete();
     void onOpenDir();
-    void onInstall();       // 从目录安装（旧方式）
-    void onInstallFile();   // 从 .xprplugin 单文件包安装
     void onStart();
     void onManageTrust();
     void onRevokeTrust();
@@ -75,10 +72,7 @@ private:
     QPushButton *m_toggleBtn = nullptr;
     QPushButton *m_backupBtn = nullptr;
     QPushButton *m_restoreBtn = nullptr;
-    QPushButton *m_deleteBtn = nullptr;
     QPushButton *m_openBtn = nullptr;
-    QPushButton *m_installBtn = nullptr;
-    QPushButton *m_installDirBtn = nullptr;
 
     // ---- 运行控制（M0.5）----
     QPushButton *m_startBtn = nullptr;

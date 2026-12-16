@@ -1,6 +1,5 @@
 #include "ui/PluginManagerPanel.h"
 
-#include "core/PluginPackage.h"
 #include "ui/PluginTrust.h"
 
 #include <QApplication>
@@ -125,16 +124,8 @@ void PluginManagerPanel::buildUi()
     root->addLayout(btnRow1);
 
     auto *btnRow2 = new QHBoxLayout();
-    m_installBtn = new QPushButton(QStringLiteral("安装插件…"), this);
-    m_installDirBtn = new QPushButton(QStringLiteral("从目录…"), this);
-    m_installDirBtn->setToolTip(QStringLiteral("从解压好的插件目录安装（旧方式）"));
     m_openBtn = new QPushButton(QStringLiteral("打开目录"), this);
-    m_deleteBtn = new QPushButton(QStringLiteral("删除"), this);
-    m_deleteBtn->setStyleSheet(QStringLiteral("color:#c0392b;"));
-    btnRow2->addWidget(m_installBtn);
-    btnRow2->addWidget(m_installDirBtn);
     btnRow2->addWidget(m_openBtn);
-    btnRow2->addWidget(m_deleteBtn);
     btnRow2->addStretch();
     root->addLayout(btnRow2);
 
@@ -159,10 +150,7 @@ void PluginManagerPanel::buildUi()
     connect(m_toggleBtn, &QPushButton::clicked, this, &PluginManagerPanel::onToggle);
     connect(m_backupBtn, &QPushButton::clicked, this, &PluginManagerPanel::onBackup);
     connect(m_restoreBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestore);
-    connect(m_deleteBtn, &QPushButton::clicked, this, &PluginManagerPanel::onDelete);
     connect(m_openBtn, &QPushButton::clicked, this, &PluginManagerPanel::onOpenDir);
-    connect(m_installBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstallFile);
-    connect(m_installDirBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstall);
     connect(m_startBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStart);
     connect(m_stopBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStop);
     connect(m_restartBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestart);
@@ -485,10 +473,7 @@ void PluginManagerPanel::updateButtons()
     m_toggleBtn->setText(disabled ? QStringLiteral("启用") : QStringLiteral("禁用"));
     m_backupBtn->setEnabled(hasSel);
     m_restoreBtn->setEnabled(true);
-    m_deleteBtn->setEnabled(hasSel && !builtin);
     m_openBtn->setEnabled(true);
-    m_installBtn->setEnabled(true);
-    m_installDirBtn->setEnabled(true);
 
     m_startBtn->setEnabled(runnable && !running);
     m_stopBtn->setEnabled(runnable && running);
@@ -598,108 +583,12 @@ void PluginManagerPanel::onRestore()
     m_hint->setText(QStringLiteral("已从备份还原：%1").arg(id));
 }
 
-void PluginManagerPanel::onDelete()
-{
-    const QString dir = currentPluginDir();
-    if (dir.isEmpty()) return;
-
-    if (QMessageBox::question(this, QStringLiteral("确认删除"),
-                              QStringLiteral("确定要删除这个插件吗？\n\n%1\n\n此操作不可撤销。").arg(dir),
-                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
-        != QMessageBox::Yes) {
-        return;
-    }
-
-    if (!QDir(dir).removeRecursively()) {
-        QMessageBox::warning(this, QStringLiteral("删除失败"),
-                             QStringLiteral("无法删除目录，可能有程序正在使用它。"));
-        return;
-    }
-
-    refresh();
-    m_hint->setText(QStringLiteral("插件已删除。"));
-}
-
 void PluginManagerPanel::onOpenDir()
 {
     const QString dir = currentPluginDir();
     const QString target = dir.isEmpty() ? pluginBaseDir() : dir;
     QDir().mkpath(target);
     QDesktopServices::openUrl(QUrl::fromLocalFile(target));
-}
-
-void PluginManagerPanel::onInstallFile()
-{
-    const QString file = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择 .xprplugin 插件包"), QString(),
-        QStringLiteral("XPR 插件包 (*.xprplugin);;所有文件 (*)"));
-    if (file.isEmpty()) return;
-
-    PluginPackageHeader hdr;
-    QString err;
-    if (!PluginPackage::readHeader(file, &hdr, &err)) {
-        QMessageBox::warning(this, QStringLiteral("不是有效的插件包"), err);
-        return;
-    }
-
-    const QString id = hdr.pluginId;
-    const QString target = pluginBaseDir() + QLatin1Char('/') + id;
-
-    bool overwrite = false;
-    if (QDir(target).exists()) {
-        if (QMessageBox::question(this, QStringLiteral("已存在"),
-                                  QStringLiteral("插件 %1 已存在，覆盖安装吗？").arg(id))
-            != QMessageBox::Yes) {
-            return;
-        }
-        overwrite = true;
-    }
-
-    QString installed;
-    if (!PluginPackage::install(file, pluginBaseDir(), overwrite, &installed, &err)) {
-        QMessageBox::warning(this, QStringLiteral("安装失败"), err);
-        return;
-    }
-
-    refresh();
-    m_hint->setText(QStringLiteral("已安装插件：%1（%2 %3），重启主程序后生效。")
-                        .arg(hdr.pluginName.isEmpty() ? installed : hdr.pluginName, installed,
-                             hdr.pluginVersion));
-}
-
-void PluginManagerPanel::onInstall()
-{
-    const QString src = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("选择插件目录（应包含 plugin.json）"), QString(),
-        QFileDialog::ShowDirsOnly);
-
-    if (src.isEmpty()) return;
-
-    if (!QFileInfo::exists(src + QStringLiteral("/plugin.json"))) {
-        QMessageBox::warning(this, QStringLiteral("不是插件目录"),
-                             QStringLiteral("选中的目录里没有 plugin.json。"));
-        return;
-    }
-
-    const QString id = QFileInfo(src).fileName();
-    const QString target = pluginBaseDir() + QLatin1Char('/') + id;
-
-    if (QDir(target).exists()) {
-        if (QMessageBox::question(this, QStringLiteral("已存在"),
-                                  QStringLiteral("插件 %1 已存在，覆盖安装吗？").arg(id))
-            != QMessageBox::Yes) {
-            return;
-        }
-        QDir(target).removeRecursively();
-    }
-
-    if (!copyDirRecursive(src, target)) {
-        QMessageBox::warning(this, QStringLiteral("安装失败"), QStringLiteral("复制目录时出错。"));
-        return;
-    }
-
-    refresh();
-    m_hint->setText(QStringLiteral("已安装插件：%1，重启主程序后生效。").arg(id));
 }
 
 bool PluginManagerPanel::copyDirRecursive(const QString &from, const QString &to)
