@@ -1,0 +1,52 @@
+#pragma once
+
+#include <QByteArray>
+#include <QString>
+
+namespace tychat {
+
+/** .xprplugin 头部（384 字节）的解析结果 */
+struct PluginPackageHeader
+{
+    quint32 formatVersion = 0;
+    quint32 flags = 0;
+    quint32 archiveSize = 0;
+    quint64 payloadSize = 0;
+    QByteArray payloadSha256;   // 32 字节原始（压缩后 payload 的 SHA-256）
+    QString pluginId;
+    QString pluginName;
+    QString pluginVersion;
+    QByteArray manifestSha256;  // 32 字节原始（plugin.json 原始字节的 SHA-256）
+    quint32 fileCount = 0;
+    quint32 headerCrc32 = 0;
+};
+
+/**
+ * .xprplugin 单文件插件包（格式见 docs/xprplugin-format.md）。
+ *
+ * 只负责读取、校验、安装到 ExPlugin/<id>/；打包由 sdk/node/xprpack.cjs 完成。
+ * 所有校验通过前不写正式目录：先解到 staging，再整体改名。
+ */
+class PluginPackage
+{
+public:
+    /** 只读头部并校验 magic / 版本 / 头部 CRC / 范围（不解压）。 */
+    static bool readHeader(const QString &path, PluginPackageHeader *out, QString *error);
+
+    /**
+     * 完整校验并安装到 <pluginBaseDir>/<id>。
+     *
+     * @param overwrite 目标已存在时是否覆盖（旧目录先挪开，成功后删除）
+     * @param installedId 成功时写入安装的插件 id
+     */
+    static bool install(const QString &packagePath, const QString &pluginBaseDir,
+                        bool overwrite, QString *installedId, QString *error);
+
+    /** 相对路径安全校验（与打包器同一套规则）。 */
+    static bool isSafeRelativePath(const QString &path);
+
+private:
+    PluginPackage() = delete;
+};
+
+} // namespace tychat

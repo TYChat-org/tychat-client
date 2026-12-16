@@ -1,0 +1,391 @@
+#include "core/PluginPackage.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSet>
+#include <QUuid>
+
+namespace tychat {
+
+namespace {
+
+constexpr int kHeaderSize = 384;
+constexpr quint32 kFormatVersion = 1;
+constexpr quint32 kArchiveVersion = 1;
+
+QByteArray magicBytes()
+{
+    return QByteArray("XPRPLUG\0", 8);
+}
+
+QByteArray archiveMagicBytes()
+{
+    return QByteArray("XARCH1\0\0", 8);
+}
+
+quint32 le32(const QByteArray &b, int off)
+{
+    return quint32(quint8(b.at(off))) | (quint32(quint8(b.at(off + 1))) << 8) |
+           (quint32(quint8(b.at(off + 2))) << 16) | (quint32(quint8(b.at(off + 3))) << 24);
+}
+
+quint64 le64(const QByteArray &b, int off)
+{
+    return quint64(le32(b, off)) | (quint64(le32(b, off + 4)) << 32);
+}
+
+quint16 le16(const QByteArray &b, int off)
+{
+    return quint16(quint8(b.at(off))) | (quint16(quint8(b.at(off + 1))) << 8);
+}
+
+QString fixedString(const QByteArray &b, int off, int len)
+{
+    QByteArray slice = b.mid(off, len);
+    const int nul = slice.indexOf('\0');
+    if (nul >= 0) slice.truncate(nul);
+    return QString::fromUtf8(slice);
+}
+
+QByteArray sha256(const QByteArray &data)
+{
+    return QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+}
+
+quint32 crc32(const QByteArray &b, int len)
+{
+    static quint32 table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (quint32 i = 0; i < 256; ++i) {
+            quint32 c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
+            table[i] = c;
+        }
+        ready = true;
+    }
+
+    quint32 c = 0xffffffffu;
+    for (int i = 0; i < len; ++i) c = table[(c ^ quint8(b.at(i))) & 0xff] ^ (c >> 8);
+    return c ^ 0xffffffffu;
+}
+
+bool isValidId(const QString &id)
+{
+    if (id.isEmpty() || id.size() > 64) return false;
+    for (const QChar &c : id) {
+        if (!c.isLetterOrNumber() && c != QLatin1Char('-') && c != QLatin1Char('_')) return false;
+    }
+    return true;
+}
+
+void setError(QString *error, const QString &msg)
+{
+    if (error) *error = msg;
+}
+
+} // namespace
+
+bool PluginPackage::isSafeRelativePath(const QString &path)
+{
+    if (path.isEmpty() || path.size() > 1024) return false;
+    if (path.startsWith(QLatin1Char('/')) || path.contains(QLatin1Char('\\')) ||
+        path.contains(QLatin1Char(':'))) {
+        return false;
+    }
+
+    const QStringList segs = path.split(QLatin1Char('/'));
+    for (const QString &s : segs) {
+        if (s.isEmpty() || s == QLatin1String(".") || s == QLatin1String("..")) return false;
+    }
+    return true;
+}
+
+bool PluginPackage::readHeader(const QString &path, PluginPackageHeader *out, QString *error)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        setError(error, QStringLiteral("无法打开文件：%1").arg(path));
+        return false;
+    }
+
+    const qint64 fileSize = f.size();
+    if (fileSize < kHeaderSize) {
+        setError(error, QStringLiteral("文件太小（%1 字节，至少需要 %2）").arg(fileSize).arg(kHeaderSize));
+        return false;
+    }
+
+    const QByteArray h = f.read(kHeaderSize);
+    if (h.size() != kHeaderSize) {
+        setError(error, QStringLiteral("读取头部失败"));
+        return false;
+    }
+
+    if (h.mid(0, 8) != magicBytes()) {
+        setError(error, QStringLiteral("不是 .xprplugin 文件（magic 不匹配）"));
+        return false;
+    }
+
+    const quint32 formatVersion = le32(h, 8);
+    if (formatVersion != kFormatVersion) {
+        setError(error, QStringLiteral("不支持的格式版本：%1（当前只支持 %2）").arg(formatVersion).arg(kFormatVersion));
+        return false;
+    }
+    if (le32(h, 12) != quint32(kHeaderSize)) {
+        setError(error, QStringLiteral("headerSize 不是 %1").arg(kHeaderSize));
+        return false;
+    }
+    if (le32(h, 24) != quint32(kHeaderSize)) {
+        setError(error, QStringLiteral("payloadOffset 不是 %1").arg(kHeaderSize));
+        return false;
+    }
+
+    const quint32 wantedCrc = le32(h, 268);
+    const quint32 actualCrc = crc32(h, 268);
+    if (wantedCrc != actualCrc) {
+        setError(error, QStringLiteral("头部 CRC-32 不匹配（文件已损坏或被改动）"));
+        return false;
+    }
+
+    const quint64 payloadSize = le64(h, 28);
+    if (quint64(kHeaderSize) + payloadSize > quint64(fileSize)) {
+        setError(error, QStringLiteral("payload 越界（头部声明 %1 字节，实际文件只有 %2）")
+                            .arg(payloadSize)
+                            .arg(fileSize));
+        return false;
+    }
+
+    PluginPackageHeader hdr;
+    hdr.formatVersion = formatVersion;
+    hdr.flags = le32(h, 16);
+    hdr.archiveSize = le32(h, 20);
+    hdr.payloadSize = payloadSize;
+    hdr.payloadSha256 = h.mid(36, 32);
+    hdr.pluginId = fixedString(h, 72, 64);
+    hdr.pluginName = fixedString(h, 136, 64);
+    hdr.pluginVersion = fixedString(h, 200, 32);
+    hdr.manifestSha256 = h.mid(232, 32);
+    hdr.fileCount = le32(h, 264);
+    hdr.headerCrc32 = wantedCrc;
+
+    if (!isValidId(hdr.pluginId)) {
+        setError(error, QStringLiteral("头部 pluginId 非法：%1").arg(hdr.pluginId));
+        return false;
+    }
+
+    if (out) *out = hdr;
+    return true;
+}
+
+bool PluginPackage::install(const QString &packagePath, const QString &pluginBaseDir, bool overwrite,
+                            QString *installedId, QString *error)
+{
+    PluginPackageHeader hdr;
+    if (!readHeader(packagePath, &hdr, error)) return false;
+
+    QFile f(packagePath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        setError(error, QStringLiteral("无法打开文件：%1").arg(packagePath));
+        return false;
+    }
+    if (!f.seek(kHeaderSize)) {
+        setError(error, QStringLiteral("定位 payload 失败"));
+        return false;
+    }
+    const QByteArray payload = f.read(qint64(hdr.payloadSize));
+    f.close();
+    if (quint64(payload.size()) != hdr.payloadSize) {
+        setError(error, QStringLiteral("读取 payload 不完整"));
+        return false;
+    }
+
+    if (sha256(payload) != hdr.payloadSha256) {
+        setError(error, QStringLiteral("payload SHA-256 不匹配（文件已损坏或被篡改）"));
+        return false;
+    }
+
+    // qUncompress 的输入约定：4 字节大端解压后大小 + zlib 流
+    QByteArray z;
+    z.reserve(4 + payload.size());
+    const quint32 n = hdr.archiveSize;
+    z.append(char((n >> 24) & 0xff));
+    z.append(char((n >> 16) & 0xff));
+    z.append(char((n >> 8) & 0xff));
+    z.append(char(n & 0xff));
+    z.append(payload);
+
+    const QByteArray archive = qUncompress(z);
+    if (archive.isEmpty() || quint32(archive.size()) != hdr.archiveSize) {
+        setError(error, QStringLiteral("解压失败或大小不符（期望 %1 字节，得到 %2）")
+                            .arg(hdr.archiveSize)
+                            .arg(archive.size()));
+        return false;
+    }
+
+    // ---- 解析 XARCH1 归档 ----
+    if (archive.size() < 12 || archive.mid(0, 8) != archiveMagicBytes()) {
+        setError(error, QStringLiteral("归档头非法"));
+        return false;
+    }
+    const quint32 count = le32(archive, 8);
+    if (count != hdr.fileCount) {
+        setError(error, QStringLiteral("文件数与头部不一致（头 %1，归档 %2）").arg(hdr.fileCount).arg(count));
+        return false;
+    }
+
+    struct Entry
+    {
+        QString path;
+        QByteArray data;
+    };
+    QList<Entry> entries;
+    entries.reserve(int(count));
+
+    QSet<QString> seen;
+    int pos = 12;
+
+    for (quint32 i = 0; i < count; ++i) {
+        if (pos + 2 > archive.size()) {
+            setError(error, QStringLiteral("归档被截断（条目 %1）").arg(i));
+            return false;
+        }
+        const quint16 pathLen = le16(archive, pos);
+        pos += 2;
+        if (pathLen == 0 || pathLen > 1024 || pos + pathLen + 4 > archive.size()) {
+            setError(error, QStringLiteral("归档条目 %1 路径非法或越界").arg(i));
+            return false;
+        }
+        const QString rel = QString::fromUtf8(archive.mid(pos, pathLen));
+        pos += pathLen;
+
+        const quint32 size = le32(archive, pos);
+        pos += 4;
+        if (quint64(pos) + size > quint64(archive.size())) {
+            setError(error, QStringLiteral("归档条目 %1 数据越界").arg(i));
+            return false;
+        }
+        const QByteArray data = archive.mid(pos, int(size));
+        pos += int(size);
+
+        if (!isSafeRelativePath(rel)) {
+            setError(error, QStringLiteral("归档包含不安全路径：%1").arg(rel));
+            return false;
+        }
+        if (seen.contains(rel)) {
+            setError(error, QStringLiteral("归档包含重复路径：%1").arg(rel));
+            return false;
+        }
+        seen.insert(rel);
+        entries.append({rel, data});
+    }
+
+    if (pos != archive.size()) {
+        setError(error, QStringLiteral("归档尾部有多余数据"));
+        return false;
+    }
+
+    // 路径冲突：a 是文件，同时又有 a/b
+    for (const Entry &e : entries) {
+        const QStringList segs = e.path.split(QLatin1Char('/'));
+        for (int i = 1; i < segs.size(); ++i) {
+            if (seen.contains(segs.mid(0, i).join(QLatin1Char('/')))) {
+                setError(error, QStringLiteral("路径冲突：%1").arg(e.path));
+                return false;
+            }
+        }
+    }
+
+    // ---- plugin.json 与清单校验 ----
+    QByteArray manifest;
+    bool hasManifest = false;
+    for (const Entry &e : entries) {
+        if (e.path == QLatin1String("plugin.json")) {
+            manifest = e.data;
+            hasManifest = true;
+            break;
+        }
+    }
+    if (!hasManifest) {
+        setError(error, QStringLiteral("包内缺少 plugin.json"));
+        return false;
+    }
+    if (sha256(manifest) != hdr.manifestSha256) {
+        setError(error, QStringLiteral("plugin.json 的 SHA-256 与头部不一致"));
+        return false;
+    }
+
+    QJsonParseError jerr{};
+    const QJsonDocument doc = QJsonDocument::fromJson(manifest, &jerr);
+    if (jerr.error != QJsonParseError::NoError || !doc.isObject()) {
+        setError(error, QStringLiteral("plugin.json 不是合法 JSON"));
+        return false;
+    }
+    const QString innerId = doc.object().value(QStringLiteral("id")).toString();
+    if (innerId != hdr.pluginId) {
+        setError(error, QStringLiteral("plugin.json 的 id（%1）与头部（%2）不一致")
+                            .arg(innerId, hdr.pluginId));
+        return false;
+    }
+
+    // ---- 写 staging，再整体替换 ----
+    const QString id = hdr.pluginId;
+    QDir base(pluginBaseDir);
+    QDir().mkpath(pluginBaseDir);
+
+    const QString token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString staging = base.absoluteFilePath(QStringLiteral(".staging-%1").arg(token));
+
+    auto cleanup = [&] { QDir(staging).removeRecursively(); };
+
+    for (const Entry &e : entries) {
+        const QString target = QStringLiteral("%1/%2").arg(staging, e.path);
+        const QString parent = QFileInfo(target).absolutePath();
+        if (!QDir().mkpath(parent)) {
+            setError(error, QStringLiteral("无法创建目录：%1").arg(parent));
+            cleanup();
+            return false;
+        }
+        QFile out(target);
+        if (!out.open(QIODevice::WriteOnly) || out.write(e.data) != e.data.size()) {
+            setError(error, QStringLiteral("写入失败：%1").arg(e.path));
+            cleanup();
+            return false;
+        }
+        out.close();
+    }
+
+    const QString finalDir = base.absoluteFilePath(id);
+    QString backupDir;
+
+    if (QFileInfo::exists(finalDir)) {
+        if (!overwrite) {
+            cleanup();
+            setError(error, QStringLiteral("插件 %1 已存在").arg(id));
+            return false;
+        }
+        backupDir = QStringLiteral("%1.old-%2").arg(finalDir, token);
+        if (!QDir().rename(finalDir, backupDir)) {
+            cleanup();
+            setError(error, QStringLiteral("无法挪开已有插件目录：%1").arg(finalDir));
+            return false;
+        }
+    }
+
+    if (!QDir().rename(staging, finalDir)) {
+        cleanup();
+        if (!backupDir.isEmpty()) QDir().rename(backupDir, finalDir);
+        setError(error, QStringLiteral("无法安装到 %1").arg(finalDir));
+        return false;
+    }
+
+    if (!backupDir.isEmpty()) QDir(backupDir).removeRecursively();
+
+    if (installedId) *installedId = id;
+    return true;
+}
+
+} // namespace tychat
