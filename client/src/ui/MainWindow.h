@@ -17,7 +17,6 @@ class QSystemTrayIcon;
 class QMenu;
 class QMenuBar;
 class QTabWidget;
-class QCloseEvent;
 
 namespace tychat {
 
@@ -41,7 +40,6 @@ public:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
-    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     void openLogin();
@@ -110,7 +108,6 @@ private:
     QMenu *m_trayMenu = nullptr;
     /** 最近一条托盘通知对应的会话：点通知时直接跳到它 */
     QString m_pendingJumpConv;
-    bool m_quitRequested = false;
     qint64 m_lastNotifyAt = 0;
 };
 

@@ -32,7 +32,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
-#include <QCloseEvent>
 
 #include "core/Protocol.h"
 #include "core/SessionStore.h"
@@ -487,8 +486,7 @@ void MainWindow::setupTray()
         activateWindow();
     });
     m_trayMenu->addSeparator();
-    m_trayMenu->addAction(QStringLiteral("退出"), this, [this] {
-        m_quitRequested = true;
+    m_trayMenu->addAction(QStringLiteral("退出"), this, [] {
         QCoreApplication::quit();
     });
 
@@ -831,19 +829,6 @@ void MainWindow::notifyNewMessage(const QString &channel, const Message &msg)
     }
 
     m_tray->showMessage(from, body, QSystemTrayIcon::Information, 4000);
-}
-
-void MainWindow::closeEvent(QCloseEvent *event)
-{
-    if (m_tray && !m_quitRequested) {
-        event->ignore();
-        hide();
-        m_tray->showMessage(QStringLiteral("TYChat"),
-                            QStringLiteral("已最小化到托盘，双击图标可恢复"),
-                            QSystemTrayIcon::Information, 2000);
-        return;
-    }
-    QMainWindow::closeEvent(event);
 }
 
 // ---------------------------------------------------------------------------
