@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
@@ -301,6 +302,117 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
             return;
         }
         channel->sendResult(id, QJsonObject());
+        return;
+    }
+
+    // ---- host.file.*（宿主代理，权限 file.transfer）----
+    if (method == QLatin1String(methods::kHostFileService)) {
+        if (!checkPermission(pluginId, permissions::kFileTransfer, manifest, method, channel, id)) {
+            return;
+        }
+        const QJsonObject svc = m_callbacks.fileService ? m_callbacks.fileService() : QJsonObject();
+        // 未启用文件服务：返回空对象，插件据此隐藏入口（不报错）
+        channel->sendResult(id, svc.value(QStringLiteral("port")).toInt() > 0 ? svc : QJsonObject());
+        return;
+    }
+
+    if (method == QLatin1String(methods::kHostFilePickOpen)
+        || method == QLatin1String(methods::kHostFilePickSave)) {
+        if (!checkPermission(pluginId, permissions::kFileTransfer, manifest, method, channel, id)) {
+            return;
+        }
+        if (!m_callbacks.filePick) {
+            channel->sendError(id, errors::kInvalidState, QStringLiteral("宿主未提供文件对话框能力"));
+            return;
+        }
+        const bool save = (method == QLatin1String(methods::kHostFilePickSave));
+        QJsonObject picked = m_callbacks.filePick(
+            save, params.value(QStringLiteral("suggestedName")).toString());
+        if (picked.isEmpty()) {
+            picked.insert(QStringLiteral("cancelled"), true);
+        }
+        channel->sendResult(id, picked);
+        return;
+    }
+
+    if (method == QLatin1String(methods::kHostFileSendAsMessage)) {
+        if (!checkPermission(pluginId, permissions::kFileTransfer, manifest, method, channel, id)) {
+            return;
+        }
+        if (!m_callbacks.sendFileMessage) {
+            channel->sendError(id, errors::kInvalidState, QStringLiteral("宿主未提供文件消息能力"));
+            return;
+        }
+        const QString conv = params.value(QStringLiteral("conversationId")).toString();
+        const QJsonObject file = params.value(QStringLiteral("file")).toObject();
+        // 文件元数据白名单投影：只接受协议字段
+        QJsonObject meta;
+        for (const char *key : { "id", "name", "size", "mime", "sha256" }) {
+            const QString k = QString::fromLatin1(key);
+            if (file.contains(k)) meta.insert(k, file.value(k));
+        }
+        if (conv.isEmpty() || meta.value(QStringLiteral("id")).toString().isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams,
+                               QStringLiteral("缺 conversationId 或 file.id"));
+            return;
+        }
+        QString err;
+        const QString msgId = m_callbacks.sendFileMessage(conv, meta, &err);
+        if (msgId.isEmpty()) {
+            channel->sendError(id, errors::kInvalidState,
+                               err.isEmpty() ? QStringLiteral("发送文件消息失败") : err);
+            return;
+        }
+        QJsonObject result;
+        result.insert(QStringLiteral("id"), msgId);
+        channel->sendResult(id, result);
+        return;
+    }
+
+    if (method == QLatin1String(methods::kHostFileUpload)
+        || method == QLatin1String(methods::kHostFileDownload)) {
+        if (!checkPermission(pluginId, permissions::kFileTransfer, manifest, method, channel, id)) {
+            return;
+        }
+        const bool upload = (method == QLatin1String(methods::kHostFileUpload));
+        if ((upload && !m_callbacks.fileUpload) || (!upload && !m_callbacks.fileDownload)) {
+            channel->sendError(id, errors::kInvalidState,
+                               upload ? QStringLiteral("宿主未提供文件上传代理")
+                                      : QStringLiteral("宿主未提供文件下载代理"));
+            return;
+        }
+        if (upload) {
+            if (params.value(QStringLiteral("path")).toString().isEmpty()) {
+                channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 path"));
+                return;
+            }
+        } else if (params.value(QStringLiteral("fileId")).toString().isEmpty()
+                   || params.value(QStringLiteral("savePath")).toString().isEmpty()) {
+            channel->sendError(id, errors::kInvalidParams,
+                               QStringLiteral("缺 fileId 或 savePath"));
+            return;
+        }
+
+        // 代理传输是异步的：回调完成后再以原 id 回包
+        QPointer<RpcChannel> ch(channel);
+        const QJsonValue idCopy = id;
+        auto done = [ch, idCopy](const QJsonObject &result) {
+            if (!ch) return; // 插件已断开
+            if (result.value(QStringLiteral("ok")).toBool()) {
+                ch->sendResult(idCopy, result);
+            } else {
+                ch->sendError(idCopy, errors::kInvalidState,
+                              result.value(QStringLiteral("error"))
+                                  .toString(QStringLiteral("文件传输失败")));
+            }
+        };
+        if (upload) {
+            m_callbacks.fileUpload(pluginId, params.value(QStringLiteral("path")).toString(), done);
+        } else {
+            m_callbacks.fileDownload(pluginId,
+                                     params.value(QStringLiteral("fileId")).toString(),
+                                     params.value(QStringLiteral("savePath")).toString(), done);
+        }
         return;
     }
 

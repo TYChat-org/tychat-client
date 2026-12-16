@@ -6,6 +6,7 @@
 #include <QTimer>
 
 #include <cstdio>
+#include <memory>
 
 #include "plugin-api.h"
 #include "xpr/EventBus.h"
@@ -330,6 +331,228 @@ static void testRpcStatusBarSlotValidation()
     CHECK_EQ(host.lastStatusBarText, QStringLiteral("运行中"));
 }
 
+// ---------------------------------------------------------------------------
+// host.file.*（文件传输宿主代理，权限 file.transfer）
+// ---------------------------------------------------------------------------
+
+static void testRpcFileRequiresPermission()
+{
+    HostCallbacks cb;
+    cb.fileService = []() {
+        QJsonObject o;
+        o.insert(QStringLiteral("port"), 1);
+        return o;
+    };
+    RpcDispatcher disp;
+    disp.setCallbacks(cb);
+    RpcChannel ch;
+
+    // 清单只有别的权限、没授予 file.transfer：必须 -32003 + data.required
+    const Manifest m = manifestWith(QStringLiteral("file-denied"),
+                                    { QString::fromLatin1(permissions::kChatRead) });
+    const QJsonObject reply =
+        dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFileService), QJsonObject());
+    const QJsonObject err = reply.value(QStringLiteral("error")).toObject();
+    CHECK_EQ(err.value(QStringLiteral("code")).toInt(), int(errors::kPermissionDenied));
+    CHECK_EQ(err.value(QStringLiteral("data")).toObject().value(QStringLiteral("required")).toString(),
+             QStringLiteral("file.transfer"));
+}
+
+static void testRpcFileServiceAndDialogs()
+{
+    bool serviceEnabled = true;
+    HostCallbacks cb;
+    cb.fileService = [&serviceEnabled]() {
+        QJsonObject o;
+        if (serviceEnabled) {
+            o.insert(QStringLiteral("host"), QStringLiteral("127.0.0.1"));
+            o.insert(QStringLiteral("port"), 8419);
+            o.insert(QStringLiteral("token"), QStringLiteral("tok-1"));
+            o.insert(QStringLiteral("maxSize"), double(1024));
+        }
+        return o;
+    };
+    bool lastSave = false;
+    QString lastSuggested;
+    bool cancelPick = false;
+    cb.filePick = [&](bool save, const QString &suggestedName) -> QJsonObject {
+        lastSave = save;
+        lastSuggested = suggestedName;
+        QJsonObject o;
+        if (cancelPick) {
+            o.insert(QStringLiteral("cancelled"), true);
+        } else {
+            o.insert(QStringLiteral("path"),
+                     save ? QStringLiteral("C:/tmp/save.txt") : QStringLiteral("C:/tmp/pick.txt"));
+        }
+        return o;
+    };
+
+    RpcDispatcher disp;
+    disp.setCallbacks(cb);
+    RpcChannel ch;
+    const Manifest m = manifestWith(QStringLiteral("file-ok"),
+                                    { QString::fromLatin1(permissions::kFileTransfer) });
+
+    QJsonObject svc = dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFileService), QJsonObject())
+                          .value(QStringLiteral("result"))
+                          .toObject();
+    CHECK_EQ(svc.value(QStringLiteral("port")).toInt(), 8419);
+    CHECK_EQ(svc.value(QStringLiteral("token")).toString(), QStringLiteral("tok-1"));
+    CHECK_EQ(svc.value(QStringLiteral("maxSize")).toInt(), 1024);
+
+    // 未启用文件服务 → 返回空对象（不是错误）
+    serviceEnabled = false;
+    const QJsonObject none =
+        dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFileService), QJsonObject())
+            .value(QStringLiteral("result"))
+            .toObject();
+    CHECK(none.isEmpty());
+    serviceEnabled = true;
+
+    const QJsonObject picked =
+        dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFilePickOpen), QJsonObject())
+            .value(QStringLiteral("result"))
+            .toObject();
+    CHECK_EQ(picked.value(QStringLiteral("path")).toString(), QStringLiteral("C:/tmp/pick.txt"));
+    CHECK(!lastSave);
+
+    QJsonObject sp;
+    sp.insert(QStringLiteral("suggestedName"), QStringLiteral("a.txt"));
+    const QJsonObject saved =
+        dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFilePickSave), sp)
+            .value(QStringLiteral("result"))
+            .toObject();
+    CHECK(lastSave);
+    CHECK_EQ(lastSuggested, QStringLiteral("a.txt"));
+    CHECK_EQ(saved.value(QStringLiteral("path")).toString(), QStringLiteral("C:/tmp/save.txt"));
+
+    cancelPick = true;
+    const QJsonObject cancelled =
+        dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFilePickOpen), QJsonObject())
+            .value(QStringLiteral("result"))
+            .toObject();
+    CHECK(cancelled.value(QStringLiteral("cancelled")).toBool());
+}
+
+static void testRpcFileSendAsMessage()
+{
+    HostCallbacks cb;
+    QString gotConv;
+    QJsonObject gotFile;
+    cb.sendFileMessage = [&](const QString &conv, const QJsonObject &file, QString *) -> QString {
+        gotConv = conv;
+        gotFile = file;
+        return QStringLiteral("msg-file-1");
+    };
+
+    RpcDispatcher disp;
+    disp.setCallbacks(cb);
+    RpcChannel ch;
+    const Manifest m = manifestWith(QStringLiteral("file-ok"),
+                                    { QString::fromLatin1(permissions::kFileTransfer) });
+
+    QJsonObject file;
+    file.insert(QStringLiteral("id"), QStringLiteral("f1"));
+    file.insert(QStringLiteral("name"), QStringLiteral("a.txt"));
+    file.insert(QStringLiteral("size"), double(7));
+    file.insert(QStringLiteral("secret"), QStringLiteral("drop-me"));
+    QJsonObject params;
+    params.insert(QStringLiteral("conversationId"), QStringLiteral("#general"));
+    params.insert(QStringLiteral("file"), file);
+
+    const QJsonObject reply =
+        dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFileSendAsMessage), params);
+    CHECK_EQ(reply.value(QStringLiteral("result")).toObject().value(QStringLiteral("id")).toString(),
+             QStringLiteral("msg-file-1"));
+    CHECK_EQ(gotConv, QStringLiteral("#general"));
+    CHECK_EQ(gotFile.value(QStringLiteral("id")).toString(), QStringLiteral("f1"));
+    CHECK(!gotFile.contains(QStringLiteral("secret"))); // 白名单投影
+
+    // 缺 file.id → -32602
+    QJsonObject bad;
+    bad.insert(QStringLiteral("conversationId"), QStringLiteral("#general"));
+    bad.insert(QStringLiteral("file"), QJsonObject());
+    const QJsonObject badReply =
+        dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFileSendAsMessage), bad);
+    CHECK_EQ(badReply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+             int(errors::kInvalidParams));
+}
+
+static void testRpcFileProxyUploadIsAsync()
+{
+    HostCallbacks cb;
+    QString gotPath;
+    auto pendingDone = std::make_shared<std::function<void(const QJsonObject &)>>();
+    cb.fileUpload = [&](const QString &, const QString &path,
+                        std::function<void(const QJsonObject &)> done) {
+        gotPath = path;
+        *pendingDone = std::move(done);
+    };
+
+    RpcDispatcher disp;
+    disp.setCallbacks(cb);
+    MemoryTrustStore store;
+    disp.setTrustStore(&store);
+    RpcChannel ch;
+
+    const Manifest m = manifestWith(QStringLiteral("file-proxy"),
+                                    { QString::fromLatin1(permissions::kFileTransfer) });
+    TrustRecord rec;
+    rec.hash = m.manifestHash;
+    rec.grants = m.permissions;
+    store.save(m.id, rec);
+
+    QByteArray reply;
+    QObject::connect(&ch, &RpcChannel::sendLine,
+                     [&reply](const QByteArray &line) { reply.append(line); });
+
+    QJsonObject params;
+    params.insert(QStringLiteral("path"), QStringLiteral("C:/tmp/a.bin"));
+    disp.handle(m.id, QString::fromLatin1(methods::kHostFileUpload), QJsonValue(7), params, &ch, m);
+
+    // 代理是异步的：此刻还没有回包，但宿主已被调用
+    CHECK(reply.isEmpty());
+    CHECK_EQ(gotPath, QStringLiteral("C:/tmp/a.bin"));
+    CHECK(*pendingDone != nullptr);
+
+    QJsonObject meta;
+    meta.insert(QStringLiteral("id"), QStringLiteral("f1"));
+    meta.insert(QStringLiteral("name"), QStringLiteral("a.bin"));
+    QJsonObject ok;
+    ok.insert(QStringLiteral("ok"), true);
+    ok.insert(QStringLiteral("meta"), meta);
+    (*pendingDone)(ok);
+
+    const QJsonObject res = QJsonDocument::fromJson(reply).object();
+    CHECK_EQ(res.value(QStringLiteral("id")).toInt(), 7);
+    CHECK_EQ(res.value(QStringLiteral("result")).toObject().value(QStringLiteral("meta")).toObject()
+                 .value(QStringLiteral("id")).toString(),
+             QStringLiteral("f1"));
+
+    // 失败路径：失败结果 → error 回包（-32004）
+    reply.clear();
+    *pendingDone = nullptr;
+    disp.handle(m.id, QString::fromLatin1(methods::kHostFileUpload), QJsonValue(8), params, &ch, m);
+    QJsonObject fail;
+    fail.insert(QStringLiteral("ok"), false);
+    fail.insert(QStringLiteral("error"), QStringLiteral("磁盘已满"));
+    (*pendingDone)(fail);
+    const QJsonObject errReply = QJsonDocument::fromJson(reply).object();
+    CHECK_EQ(errReply.value(QStringLiteral("id")).toInt(), 8);
+    CHECK_EQ(errReply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+             int(errors::kInvalidState));
+    CHECK(errReply.value(QStringLiteral("error")).toObject().value(QStringLiteral("message"))
+              .toString().contains(QStringLiteral("磁盘已满")));
+
+    // 缺 path → -32602
+    reply.clear();
+    disp.handle(m.id, QString::fromLatin1(methods::kHostFileUpload), QJsonValue(9), QJsonObject(), &ch, m);
+    CHECK_EQ(QJsonDocument::fromJson(reply).object().value(QStringLiteral("error")).toObject()
+                 .value(QStringLiteral("code")).toInt(),
+             int(errors::kInvalidParams));
+}
+
 int runM2Tests()
 {
     testEventBusFiltersBySubscription();
@@ -342,6 +565,10 @@ int runM2Tests()
     testRpcConversationsAndHistory();
     testRpcPermissionIsNoted();
     testRpcStatusBarSlotValidation();
+    testRpcFileRequiresPermission();
+    testRpcFileServiceAndDialogs();
+    testRpcFileSendAsMessage();
+    testRpcFileProxyUploadIsAsync();
 
     std::printf("[m2] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

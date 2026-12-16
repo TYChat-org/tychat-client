@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 
 #include <functional>
@@ -33,6 +34,35 @@ struct HostCallbacks
 
     /** 状态栏文本（slot: statusbar.left / statusbar.right） */
     std::function<void(const QString &slot, const QString &text, int ttlMs)> setStatusBar;
+
+    // ---- 文件传输宿主代理（host.file.*，权限 file.transfer）----
+
+    /**
+     * 当前文件服务会话参数：{host, port, token, maxSize}；未启用时返回空对象。
+     * 插件可据此用自己的 HTTP 客户端做上传/下载与 Range 续传。
+     */
+    std::function<QJsonObject()> fileService;
+
+    /** 宿主弹文件选择/保存对话框：返回 {path} 或 {cancelled:true} */
+    std::function<QJsonObject(bool save, const QString &suggestedName)> filePick;
+
+    /** 发送 kind=file 消息；成功返回消息 id（失败返回空并写 error） */
+    std::function<QString(const QString &conversationId, const QJsonObject &fileMeta,
+                          QString *error)>
+        sendFileMessage;
+
+    /**
+     * 宿主代理上传：由宿主内置 FileClient 实际完成（插件也可以自己 HTTP）。
+     * path 为本地路径；done({ok:true, meta}) 或 done({ok:false, error})，可异步调用。
+     */
+    std::function<void(const QString &pluginId, const QString &path,
+                       std::function<void(const QJsonObject &)> done)>
+        fileUpload;
+
+    /** 宿主代理下载：done({ok:true, savePath}) 或 done({ok:false, error})，可异步调用 */
+    std::function<void(const QString &pluginId, const QString &fileId, const QString &savePath,
+                       std::function<void(const QJsonObject &)> done)>
+        fileDownload;
 
     bool isValid() const { return bool(sendMessage) && bool(conversations); }
 };

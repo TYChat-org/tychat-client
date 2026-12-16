@@ -1,7 +1,10 @@
 #pragma once
 
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QMainWindow>
+
+#include <functional>
 
 #include "core/NetClient.h"
 #include "core/PluginManager.h"
@@ -85,6 +88,10 @@ private:
     PluginManager *m_plugins = nullptr;
     PanelRendererRegistry *m_renderers = nullptr;
     FileClient *m_files = nullptr;
+    /** host.file.upload 代理上传等待者（空表示当前上传来自内置附件按钮） */
+    std::function<void(const QJsonObject &)> m_fileUploadDone;
+    /** host.file.download 代理下载等待者 */
+    std::function<void(const QJsonObject &)> m_fileDownloadDone;
     QMenu *m_connectMenu = nullptr;
     QMenu *m_serviceMenu = nullptr;
     /** 插件贡献的独立顶级菜单（标题 → 菜单），刷新时整组重建 */
