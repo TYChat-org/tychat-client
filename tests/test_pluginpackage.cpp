@@ -331,10 +331,13 @@ static void testSafePathRules()
 
 static void testRealHubPackage()
 {
-    // 该包由 sdk/node/xprpack.cjs 生成（dist/TYChat-Hub-Plugin.xprplugin）；
-    // 不存在时跳过，不影响日常测试。
-    const QString pkg = QDir(QCoreApplication::applicationDirPath())
-                            .absoluteFilePath(QStringLiteral("../../../dist/TYChat-Hub-Plugin.xprplugin"));
+    // 该包由 sdk 仓的 xprpack 生成（dist/TYChat-Hub-Plugin.xprplugin）；
+    // 不存在时跳过，不影响日常测试。TYCHAT_DIST_DIR 可指向伞仓打包产物目录。
+    const QString root = QDir(QCoreApplication::applicationDirPath())
+                             .absoluteFilePath(QStringLiteral("../../.."));
+    QString distRoot = qEnvironmentVariable("TYCHAT_DIST_DIR");
+    if (distRoot.isEmpty()) distRoot = root + QStringLiteral("/dist");
+    const QString pkg = distRoot + QStringLiteral("/TYChat-Hub-Plugin.xprplugin");
     if (!QFile::exists(pkg)) {
         std::printf("[pluginpackage] 跳过真实 Hub 包（未找到 dist/TYChat-Hub-Plugin.xprplugin）\n");
         return;

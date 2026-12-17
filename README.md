@@ -53,6 +53,8 @@ pwsh -NoProfile -File scripts/build-client.ps1 -Backend
 - 共享契约头默认取 `third_party/tychat-protocol/shared`，可用 `-SharedDir` 覆盖。
 - 端到端测试默认用 `tests/fixtures/` 夹具；可用环境变量 `TYCHAT_PINGPONG_PLUGIN` /
   `TYCHAT_SDK_XPR` 指向其他插件脚本 / SDK 副本。
+- 依赖打包产物的测试会读取 `TYCHAT_DIST_DIR`（默认 `<仓根>/dist`，需含 `TYChat/`、`TYChat-Hub-Plugin/`
+  与 `TYChat-Hub-Plugin.xprplugin`）；伞仓 `scripts/acceptance.ps1` 会把它指向伞仓的 `dist/`。
 - 从本仓构建出的产物（`tychat.exe`、`tychat-tests.exe`、`TYChat-backend.exe` 等）由伞仓
   `tychat` 的 `scripts/package.ps1` 打包成便携目录与安装器。
 

@@ -591,12 +591,15 @@ static void testExpandPathVariables()
 
 static void testRealPluginSamples()
 {
-    // build/client/bin → 项目根
+    // build/client/bin → 仓库根
     const QString root = QDir(QCoreApplication::applicationDirPath())
                              .absoluteFilePath(QStringLiteral("../../.."));
+    // 打包产物目录：默认 <仓根>/dist；伞仓（或 CI）可用 TYCHAT_DIST_DIR 指向打包目录
+    QString distRoot = qEnvironmentVariable("TYCHAT_DIST_DIR");
+    if (distRoot.isEmpty()) distRoot = root + QStringLiteral("/dist");
 
     // 样本一：客户端便携目录里的内置插件（builtin + plugin-manager 面板）
-    const QString appDir = root + QStringLiteral("/dist/TYChat");
+    const QString appDir = distRoot + QStringLiteral("/TYChat");
     if (QDir(xpr::Kernel::pluginDirOf(appDir)).exists()) {
         xpr::Kernel k;
         CHECK(k.scan(appDir) >= 1);
@@ -619,7 +622,7 @@ static void testRealPluginSamples()
     }
 
     // 样本二：Hub 插件目录（server + 两条菜单 + html 面板）
-    const QString hubDir = root + QStringLiteral("/dist/TYChat-Hub-Plugin");
+    const QString hubDir = distRoot + QStringLiteral("/TYChat-Hub-Plugin");
     if (QFileInfo::exists(hubDir + QStringLiteral("/plugin.json"))) {
         QString err;
         const xpr::Manifest hub = xpr::validatePluginDir(hubDir, &err);
