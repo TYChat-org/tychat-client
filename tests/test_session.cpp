@@ -3,9 +3,11 @@
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QTimer>
 
 #include <cstdio>
 
+#include "core/NetClient.h"
 #include "core/SessionStore.h"
 
 using namespace tychat;
@@ -245,6 +247,94 @@ static void testEnsureDmWith()
     CHECK_EQ(store.conversationCount(), 1);
 }
 
+// 入站消息过滤器（Inbound 插件管道的落库前钩子）
+static void testInboundFilter()
+{
+    // 1) drop（不调用 next）：消息不落库
+    {
+        NetClient net;
+        SessionStore store;
+        store.bindTo(&net);
+        store.setInboundFilter([](const Envelope &, std::function<void(const Envelope &)> next) {
+            Q_UNUSED(next);
+        });
+
+        QJsonObject body;
+        body.insert(QStringLiteral("text"), QStringLiteral("hi"));
+        net.messageReceived(Envelope::make(QStringLiteral("chat.recv"), QStringLiteral("u_a"),
+                                           QStringLiteral("#general"), body, 1));
+        CHECK(!store.hasConversation(QStringLiteral("#general")));
+    }
+
+    // 2) pass（调用 next）：消息正常落库
+    {
+        NetClient net;
+        SessionStore store;
+        store.bindTo(&net);
+        int called = 0;
+        store.setInboundFilter(
+            [&called](const Envelope &env, std::function<void(const Envelope &)> next) {
+                ++called;
+                next(env);
+            });
+
+        QJsonObject body;
+        body.insert(QStringLiteral("text"), QStringLiteral("hi"));
+        net.messageReceived(Envelope::make(QStringLiteral("chat.recv"), QStringLiteral("u_a"),
+                                           QStringLiteral("#general"), body, 1));
+        CHECK_EQ(called, 1);
+        const Conversation *conv = store.conversation(QStringLiteral("#general"));
+        CHECK(conv != nullptr);
+        if (conv) {
+            CHECK_EQ(conv->messages.size(), 1);
+            if (!conv->messages.isEmpty())
+                CHECK_EQ(conv->messages.at(0).text, QStringLiteral("hi"));
+        }
+    }
+
+    // 3) replace：改 text 后落库的是改过的内容
+    {
+        NetClient net;
+        SessionStore store;
+        store.bindTo(&net);
+        store.setInboundFilter([](const Envelope &env, std::function<void(const Envelope &)> next) {
+            Envelope out = env;
+            out.body.insert(QStringLiteral("text"), QStringLiteral("替换后"));
+            next(out);
+        });
+
+        QJsonObject body;
+        body.insert(QStringLiteral("text"), QStringLiteral("原始"));
+        net.messageReceived(Envelope::make(QStringLiteral("chat.recv"), QStringLiteral("u_a"),
+                                           QStringLiteral("#general"), body, 1));
+        const Conversation *conv = store.conversation(QStringLiteral("#general"));
+        CHECK(conv != nullptr);
+        if (conv && !conv->messages.isEmpty()) {
+            CHECK_EQ(conv->messages.at(0).text, QStringLiteral("替换后"));
+        }
+    }
+
+    // 4) 异步过滤器：延迟调用 next 仍能落库
+    {
+        NetClient net;
+        SessionStore store;
+        store.bindTo(&net);
+        store.setInboundFilter([](const Envelope &env, std::function<void(const Envelope &)> next) {
+            QTimer::singleShot(0, [env, next] { next(env); });
+        });
+
+        QJsonObject body;
+        body.insert(QStringLiteral("text"), QStringLiteral("async"));
+        net.messageReceived(Envelope::make(QStringLiteral("chat.recv"), QStringLiteral("u_a"),
+                                           QStringLiteral("#general"), body, 1));
+        QCoreApplication::processEvents();
+
+        const Conversation *conv = store.conversation(QStringLiteral("#general"));
+        CHECK(conv != nullptr);
+        if (conv) CHECK_EQ(conv->messages.size(), 1);
+    }
+}
+
 int runSessionTests()
 {
     testEnsureConversation();
@@ -260,6 +350,7 @@ int runSessionTests()
     testDmConversation();
     testPresenceUpdatesDmTitle();
     testEnsureDmWith();
+    testInboundFilter();
 
     std::printf("[session] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

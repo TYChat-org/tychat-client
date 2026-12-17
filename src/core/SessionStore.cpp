@@ -92,6 +92,13 @@ void SessionStore::bindTo(NetClient *net)
     });
 
     connect(net, &NetClient::messageReceived, this, [this](const Envelope &env) {
+        if (m_inboundFilter) {
+            // 入站管道：落库前经插件处理（可异步）；只有调用 next 才继续落库
+            m_inboundFilter(env, [this](const Envelope &filtered) {
+                appendMessage(filtered.to, Message::fromEnvelope(filtered, m_selfId));
+            });
+            return;
+        }
         appendMessage(env.to, Message::fromEnvelope(env, m_selfId));
     });
 
@@ -104,6 +111,11 @@ void SessionStore::bindTo(NetClient *net)
             });
 
     connect(net, &NetClient::presenceUpdated, this, &SessionStore::setPresence);
+}
+
+void SessionStore::setInboundFilter(InboundFilter filter)
+{
+    m_inboundFilter = std::move(filter);
 }
 
 Conversation &SessionStore::ensureConversation(const QString &id, const QString &title, bool dm,

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QHash>
 #include <QJsonArray>
 #include <QList>
@@ -134,6 +136,15 @@ public:
 
     void clear();
 
+    /**
+     * 入站消息过滤器：在消息写入会话前调用（用于 Inbound 插件管道）。
+     * 回调里调用 next(env) 才继续落库；不调用即视为丢弃。
+     * 过滤器内部可异步（如等插件管道回包）。
+     */
+    using InboundFilter =
+        std::function<void(const Envelope &env, std::function<void(const Envelope &)> next)>;
+    void setInboundFilter(InboundFilter filter);
+
 signals:
     void conversationAdded(const QString &id);
     void conversationUpdated(const QString &id);
@@ -150,6 +161,8 @@ private:
 
     QHash<QString, QString> m_userNames; // id -> 昵称
     QSet<QString> m_online;             // 在线用户 id
+
+    InboundFilter m_inboundFilter;
 };
 
 } // namespace tychat

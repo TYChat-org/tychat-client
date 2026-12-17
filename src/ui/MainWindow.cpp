@@ -215,6 +215,33 @@ MainWindow::MainWindow(QWidget *parent)
     m_plugins = new PluginManager(this);
     m_plugins->scan(QCoreApplication::applicationDirPath());
 
+    // 入站管道（M4 Inbound）：消息落库前经插件处理（pass / drop / replace）。
+    // 与 Outbound 一致：预算 120ms；超时/繁忙按 pass 放行，不因插件卡住而丢消息。
+    m_store->setInboundFilter(
+        [this](const Envelope &env, std::function<void(const Envelope &)> next) {
+            Message preview = Message::fromEnvelope(env, QString());
+            const QJsonObject message =
+                messageToEvent(preview, env.to, m_store->userName(env.from));
+            m_plugins->runPipeline(xpr::Pipeline::Stage::Inbound, message, 120,
+                [this, env, next](const QJsonObject &result) {
+                    if (result.value(QStringLiteral("busy")).toBool()) {
+                        next(env);
+                        return;
+                    }
+                    const QString action = result.value(QStringLiteral("action")).toString();
+                    if (action == QLatin1String("drop")) return;
+                    Envelope out = env;
+                    if (action == QLatin1String("replace")) {
+                        const QJsonObject m = result.value(QStringLiteral("message")).toObject();
+                        if (m.contains(QStringLiteral("text"))) {
+                            out.body.insert(QStringLiteral("text"),
+                                            m.value(QStringLiteral("text")).toString());
+                        }
+                    }
+                    next(out);
+                });
+        });
+
     // ---- 向插件内核注入业务能力（M2）----
     // 内核不认业务：发消息、列会话、取历史都由这里提供，内核只负责权限记账与转发。
     {
