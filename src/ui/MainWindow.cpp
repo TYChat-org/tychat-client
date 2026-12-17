@@ -1175,6 +1175,13 @@ void MainWindow::selectConversation(const QString &id)
     m_currentConv = id;
     m_store->markRead(id);
     renderConversation(id);
+
+    // 契约事件 ConvOpened（protocol/docs/plugin-api.md §2）：会话打开后通知订阅插件。
+    if (m_plugins && m_store->conversation(id)) {
+        QJsonObject payload;
+        payload.insert(QStringLiteral("conversationId"), id);
+        m_plugins->publish(QStringLiteral("ConvOpened"), payload);
+    }
 }
 
 void MainWindow::onMemberClicked(QListWidgetItem *item)
