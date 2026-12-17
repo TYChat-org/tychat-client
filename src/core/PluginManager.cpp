@@ -194,6 +194,11 @@ void PluginManager::publish(const QString &topic, const QJsonObject &payload)
     m_kernel->publish(topic, payload);
 }
 
+void PluginManager::publishSticky(const QString &topic, const QJsonObject &payload)
+{
+    m_kernel->publishSticky(topic, payload);
+}
+
 QJsonObject PluginManager::panelData(const QString &pluginId, const QString &panelId) const
 {
     return m_kernel->panelData(pluginId, panelId);

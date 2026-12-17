@@ -558,6 +558,11 @@ void Kernel::publish(const QString &topic, const QJsonObject &payload)
     m_bus->publish(topic, payload);
 }
 
+void Kernel::publishSticky(const QString &topic, const QJsonObject &payload)
+{
+    m_bus->publishSticky(topic, payload);
+}
+
 void Kernel::onHandshake(const QString &id, const QJsonObject &hello)
 {
     Q_UNUSED(hello);

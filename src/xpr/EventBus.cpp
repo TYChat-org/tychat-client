@@ -23,7 +23,14 @@ void EventBus::subscribe(const QString &pluginId, const QStringList &topics)
         set.insert(t);
         m_pluginsByTopic[t].insert(pluginId);
     }
-    if (!set.isEmpty()) m_topicsByPlugin.insert(pluginId, set);
+    if (!set.isEmpty()) {
+        m_topicsByPlugin.insert(pluginId, set);
+        // 粘性事件补发：晚于事件发生才完成订阅的插件也能获知（如 AppReady）
+        for (const QString &t : set) {
+            const auto sit = m_sticky.constFind(t);
+            if (sit != m_sticky.constEnd()) enqueue(t, sit.value(), pluginId);
+        }
+    }
 }
 
 void EventBus::unsubscribe(const QString &pluginId)
@@ -55,7 +62,19 @@ void EventBus::publish(const QString &topic, const QJsonObject &payload)
 {
     if (topic.isEmpty()) return;
     if (!m_pluginsByTopic.contains(topic)) return; // 没人订阅，直接丢弃
+    enqueue(topic, payload);
+}
 
+void EventBus::publishSticky(const QString &topic, const QJsonObject &payload)
+{
+    if (topic.isEmpty()) return;
+    m_sticky.insert(topic, payload);
+    publish(topic, payload);
+}
+
+void EventBus::enqueue(const QString &topic, const QJsonObject &payload,
+                       const QString &target)
+{
     if (m_queue.size() >= kMaxQueued) {
         m_queue.removeFirst(); // 丢最旧：宁可缺事件，也不让主线程被队列拖住
         ++m_dropped;
@@ -70,6 +89,7 @@ void EventBus::publish(const QString &topic, const QJsonObject &payload)
     ev.topic = topic;
     ev.payload = payload;
     ev.ts = QDateTime::currentMSecsSinceEpoch();
+    ev.target = target;
     m_queue.append(ev);
 
     if (!m_flushScheduled) {
@@ -95,6 +115,12 @@ void EventBus::flush()
     for (const Event &ev : pending) {
         const auto it = m_pluginsByTopic.constFind(ev.topic);
         if (it == m_pluginsByTopic.constEnd()) continue;
+
+        // 定向事件（粘性补发）：只投给指定插件，且投递时该插件仍订阅该主题
+        if (!ev.target.isEmpty()) {
+            if (it.value().contains(ev.target)) emit deliver(ev.target, ev.topic, ev.payload);
+            continue;
+        }
 
         for (const QString &pluginId : it.value()) {
             emit deliver(pluginId, ev.topic, ev.payload);

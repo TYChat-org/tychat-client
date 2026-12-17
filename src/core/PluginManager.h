@@ -169,6 +169,9 @@ public:
     /** 发布事件；只有订阅了该主题且已握手的插件会收到 */
     void publish(const QString &topic, const QJsonObject &payload);
 
+    /** 发布粘性事件：晚于事件握手订阅的插件补收一次（AppReady 用） */
+    void publishSticky(const QString &topic, const QJsonObject &payload);
+
     /** 插件通过 UiPanelUpdate 推送的面板数据（key: 插件 id + 面板 id） */
     QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
 

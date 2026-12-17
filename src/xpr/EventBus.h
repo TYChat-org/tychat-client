@@ -42,6 +42,16 @@ public:
     /** 入队一条事件；真正的投递发生在下一个事件循环周期 */
     void publish(const QString &topic, const QJsonObject &payload);
 
+    /**
+     * 发布粘性事件：记住最新 payload 并照常投递当前订阅者；
+     * 之后才 subscribe 该主题的插件在订阅生效时补收一次（用于 AppReady 这类状态事实）。
+     * 非粘性事件不保留、不补发。
+     */
+    void publishSticky(const QString &topic, const QJsonObject &payload);
+
+    /** 某主题是否已有粘性事件 */
+    bool hasSticky(const QString &topic) const { return m_sticky.contains(topic); }
+
     /** 立即投递队列（测试与退出时用） */
     void flushNow();
 
@@ -58,16 +68,23 @@ private slots:
     void flush();
 
 private:
+    /** 入队一条事件；target 非空时只投递给该插件（粘性补发），为空按主题广播 */
+    void enqueue(const QString &topic, const QJsonObject &payload,
+                 const QString &target = QString());
+
     struct Event
     {
         QString topic;
         QJsonObject payload;
         qint64 ts = 0;
+        QString target;
     };
 
     QHash<QString, QSet<QString>> m_topicsByPlugin;
     QHash<QString, QSet<QString>> m_pluginsByTopic;
     QVector<Event> m_queue;
+    /** 粘性事件的最新 payload（按主题保存） */
+    QHash<QString, QJsonObject> m_sticky;
     bool m_flushScheduled = false;
     quint64 m_dropped = 0;
 };

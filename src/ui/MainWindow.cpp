@@ -397,6 +397,15 @@ MainWindow::MainWindow(QWidget *parent)
         refreshMemberList(m_lastPresence);
         m_chatView->viewport()->update();
         if (!m_currentConv.isEmpty()) renderConversation(m_currentConv);
+
+        // 契约事件 ThemeChanged：主题切换（系统深浅色或测试强制切换）
+        if (m_plugins) {
+            QJsonObject payload;
+            payload.insert(QStringLiteral("mode"), Theme::instance().isDark()
+                               ? QStringLiteral("dark")
+                               : QStringLiteral("light"));
+            m_plugins->publish(QStringLiteral("ThemeChanged"), payload);
+        }
     });
 
     // 优先用资源里的多尺寸 ICO（qrc），拿不到再退回代码绘制
@@ -406,6 +415,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 启动时不再自动弹登录框：主窗口直接进入离线状态，
     // 用户从「连接 → 连接服务器…」主动发起连接。
+
+    // 契约事件 AppReady：主窗口就绪。粘性发布——之后才握手订阅的插件也会补收一次。
+    m_plugins->publishSticky(QStringLiteral("AppReady"), QJsonObject());
 }
 
 MainWindow::~MainWindow() = default;
@@ -513,6 +525,15 @@ void MainWindow::wireSignals()
     connect(m_net, &NetClient::serverError, this, &MainWindow::onServerError);
     connect(m_net, &NetClient::stateChanged, this, &MainWindow::onStateChanged);
     connect(m_net, &NetClient::presenceUpdated, this, &MainWindow::onPresenceUpdated);
+
+    // 契约事件 ChatMessageAcked：服务端 ack 到达（SessionStore 已先确认消息）
+    connect(m_net, &NetClient::messageAcked, this, [this](const QString &clientId, qint64 seq) {
+        if (!m_plugins) return;
+        QJsonObject payload;
+        payload.insert(QStringLiteral("id"), clientId);
+        payload.insert(QStringLiteral("seq"), double(seq));
+        m_plugins->publish(QStringLiteral("ChatMessageAcked"), payload);
+    });
 
     connect(m_store, &SessionStore::conversationAdded, this, &MainWindow::onConversationAdded);
     connect(m_store, &SessionStore::conversationUpdated, this, &MainWindow::onConversationUpdated);
@@ -1295,6 +1316,17 @@ void MainWindow::onUploadProgress(qint64 sent, qint64 total)
 void MainWindow::onUploadFinished(const QJsonObject &meta)
 {
     m_attachBtn->setEnabled(true);
+
+    // 契约事件 FileUploaded：上传完成（代理上传与内置附件都算）
+    if (m_plugins) {
+        QJsonObject file;
+        file.insert(QStringLiteral("name"), meta.value(QStringLiteral("name")).toString());
+        file.insert(QStringLiteral("size"), meta.value(QStringLiteral("size")).toDouble());
+        file.insert(QStringLiteral("sha256"), meta.value(QStringLiteral("sha256")).toString());
+        QJsonObject payload;
+        payload.insert(QStringLiteral("file"), file);
+        m_plugins->publish(QStringLiteral("FileUploaded"), payload);
+    }
 
     // 代理上传（HostFileUpload）：结果回给插件，不自动发消息
     if (m_fileUploadDone) {
