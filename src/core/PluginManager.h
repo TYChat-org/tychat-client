@@ -179,6 +179,15 @@ public:
     /** 插件通过 UiPanelUpdate 推送的面板数据（key: 插件 id + 面板 id） */
     QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
 
+    /** 宿主→插件 UI 动作（HostUiAction）；插件未就绪返回 false（不回调） */
+    bool invokeUiAction(const QString &pluginId, const QString &slot, const QString &actionId,
+                        const QJsonObject &context = QJsonObject(),
+                        std::function<void(bool, const QJsonObject &)> done = nullptr);
+
+    /** 面板首次可见时向插件要数据（HostPanelPull）；插件未就绪返回 false（不回调） */
+    bool pullPanel(const QString &pluginId, const QString &panelId,
+                   std::function<void(bool, const QJsonObject &)> done = nullptr);
+
     /**
      * 执行一段消息管道（M4）。
      * @param budgetMs 总预算；到期按 pass 放行

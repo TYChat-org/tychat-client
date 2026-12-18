@@ -352,16 +352,47 @@ MainWindow::MainWindow(QWidget *parent)
     // 未注册的名字会在标签页里显示「未知渲染器」，而不是被静默跳过。
     m_renderers = new PanelRendererRegistry();
     m_renderers->registerFactory(QStringLiteral("html"),
-                                 [](const PluginInfo &, const PluginPanel &panel,
-                                    QWidget *parent) -> QWidget * {
+                                 [this](const PluginInfo &plugin, const PluginPanel &panel,
+                                        QWidget *parent) -> QWidget * {
                                      QFile f(panel.absPath);
                                      if (!f.open(QIODevice::ReadOnly)) return nullptr;
                                      const QByteArray html = f.read(512 * 1024);
                                      f.close();
 
                                      auto *view = new QTextBrowser(parent);
-                                     view->setOpenExternalLinks(true);
+                                     // 不直接打开外链：由下面统一处理 xpr://action/ 动作与 http(s)
+                                     view->setOpenExternalLinks(false);
                                      view->setHtml(QString::fromUtf8(html));
+                                     QObject::connect(view, &QTextBrowser::anchorClicked, this,
+                                                      [this, pluginId = plugin.id](const QUrl &url) {
+                                         if (url.scheme() == QLatin1String("xpr")
+                                             && url.host() == QLatin1String("action")) {
+                                             QString actionId = url.path();
+                                             if (actionId.startsWith(QLatin1Char('/'))) {
+                                                 actionId.remove(0, 1);
+                                             }
+                                             if (actionId.isEmpty() || !m_plugins) return;
+                                             m_plugins->invokeUiAction(
+                                                 pluginId, QStringLiteral("TabsRight"), actionId,
+                                                 QJsonObject(),
+                                                 [this](bool ok, const QJsonObject &result) {
+                                                     if (!ok) return;
+                                                     const QString text = result
+                                                                              .value(QStringLiteral(
+                                                                                  "insertText"))
+                                                                              .toString();
+                                                     if (!text.isEmpty() && m_input) {
+                                                         m_input->insertPlainText(text);
+                                                         m_input->setFocus();
+                                                     }
+                                                 });
+                                             return;
+                                         }
+                                         if (url.scheme() == QLatin1String("http")
+                                             || url.scheme() == QLatin1String("https")) {
+                                             QDesktopServices::openUrl(url);
+                                         }
+                                     });
                                      return view;
                                  });
     m_renderers->registerFactory(QStringLiteral("builtin.manager"),
@@ -415,6 +446,15 @@ MainWindow::MainWindow(QWidget *parent)
                     break;
                 default:
                     break;
+                }
+                // 插件（重新）就绪：清掉它此前的已拉取记录，若其面板正可见则重新 HostPanelPull
+                if (state == xpr::PluginState::Ready) {
+                    const QString prefix = id + QLatin1Char('/');
+                    for (auto it = m_pulledPanels.begin(); it != m_pulledPanels.end();) {
+                        if (it->startsWith(prefix)) it = m_pulledPanels.erase(it);
+                        else ++it;
+                    }
+                    pullVisiblePluginPanel();
                 }
             });
 
@@ -547,6 +587,11 @@ void MainWindow::buildUi()
 
 void MainWindow::wireSignals()
 {
+    if (m_rightTabs) {
+        connect(m_rightTabs, &QTabWidget::currentChanged, this, [this](int) {
+            pullVisiblePluginPanel();
+        });
+    }
     connect(m_net, &NetClient::ready, this, &MainWindow::onReady);
     connect(m_net, &NetClient::authFailed, this, &MainWindow::onAuthFailed);
     connect(m_net, &NetClient::serverError, this, &MainWindow::onServerError);
@@ -946,6 +991,7 @@ void MainWindow::showPluginStatus(const PluginInfo &plugin)
 void MainWindow::setupPluginPanels()
 {
     if (!m_rightTabs || !m_renderers) return;
+    m_pulledPanels.clear();
 
     // 清掉旧的插件标签（保留第一个「成员」）
     while (m_rightTabs->count() > 1) {
@@ -967,8 +1013,26 @@ void MainWindow::setupPluginPanels()
             w = label;
         }
 
+        w->setProperty("xprPluginId", p.id);
+        w->setProperty("xprPanelId", p.panel.id);
         m_rightTabs->addTab(w, p.panel.title.left(12));
     }
+    pullVisiblePluginPanel();
+}
+
+void MainWindow::pullVisiblePluginPanel()
+{
+    if (!m_rightTabs || !m_plugins) return;
+    QWidget *w = m_rightTabs->currentWidget();
+    if (!w) return;
+    const QString pid = w->property("xprPluginId").toString();
+    const QString panelId = w->property("xprPanelId").toString();
+    if (pid.isEmpty() || panelId.isEmpty()) return;
+
+    const QString key = pid + QLatin1Char('/') + panelId;
+    if (m_pulledPanels.contains(key)) return;
+    // 未就绪时不记为已拉取：等插件 Ready 后会再次尝试（见 pluginStateChanged 的 Ready 分支）
+    if (m_plugins->pullPanel(pid, panelId)) m_pulledPanels.insert(key);
 }
 
 void MainWindow::updateTrayUnread()

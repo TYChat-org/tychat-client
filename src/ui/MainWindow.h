@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QSet>
 
 #include <functional>
 
@@ -73,6 +74,8 @@ private:
     void runPluginMenuAction(const tychat::PluginInfo &plugin, const tychat::PluginMenuItem &item);
     void showPluginStatus(const tychat::PluginInfo &plugin);
     void setupPluginPanels();
+    /** 右侧当前可见的插件面板若尚未拉取（HostPanelPull），则发一次请求 */
+    void pullVisiblePluginPanel();
     void updateTrayUnread();
     void notifyNewMessage(const QString &channel, const tychat::Message &msg);
     void refreshConversationList();
@@ -98,6 +101,8 @@ private:
     QList<QMenu *> m_pluginTopMenus;
     QPushButton *m_attachBtn = nullptr;
     QTabWidget *m_rightTabs = nullptr;
+    /** 已向插件发过 HostPanelPull 的面板：key = pluginId + "/" + panelId */
+    QSet<QString> m_pulledPanels;
     QListWidget *m_memberList = nullptr;
 
     QListWidget *m_convList = nullptr;

@@ -205,6 +205,19 @@ QJsonObject PluginManager::panelData(const QString &pluginId, const QString &pan
     return m_kernel->panelData(pluginId, panelId);
 }
 
+bool PluginManager::invokeUiAction(const QString &pluginId, const QString &slot,
+                                   const QString &actionId, const QJsonObject &context,
+                                   std::function<void(bool, const QJsonObject &)> done)
+{
+    return m_kernel->invokeUiAction(pluginId, slot, actionId, context, std::move(done));
+}
+
+bool PluginManager::pullPanel(const QString &pluginId, const QString &panelId,
+                              std::function<void(bool, const QJsonObject &)> done)
+{
+    return m_kernel->pullPanel(pluginId, panelId, std::move(done));
+}
+
 void PluginManager::runPipeline(xpr::Pipeline::Stage stage, const QJsonObject &message,
                                 int budgetMs, std::function<void(const QJsonObject &)> done)
 {

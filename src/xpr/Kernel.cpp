@@ -51,6 +51,9 @@ QString pluginStateName(PluginState s)
     return QStringLiteral("未知");
 }
 
+/** 宿主→插件的 UI 请求（HostUiAction / HostPanelPull）超时 */
+constexpr int kUiRequestTimeoutMs = 5000;
+
 } // namespace
 
 Kernel::Kernel(QObject *parent)
@@ -503,6 +506,44 @@ void Kernel::onPanelUpdated(const QString &pluginId, const QJsonObject &payload)
 QJsonObject Kernel::panelData(const QString &pluginId, const QString &panelId) const
 {
     return m_panelData.value(pluginId + QLatin1Char('/') + panelId);
+}
+
+bool Kernel::invokeUiAction(const QString &pluginId, const QString &slot, const QString &actionId,
+                            const QJsonObject &context,
+                            std::function<void(bool, const QJsonObject &)> done)
+{
+    if (actionId.isEmpty() || !m_pipelineService) return false;
+    ProcessHost *host = m_hosts.value(pluginId);
+    if (!host || host->state() != PluginState::Ready || !host->channel()) return false;
+
+    QJsonObject params;
+    params.insert(QStringLiteral("slot"), slot);
+    params.insert(QStringLiteral("actionId"), actionId);
+    if (!context.isEmpty()) params.insert(QStringLiteral("context"), context);
+
+    const int callId = host->channel()->call(QString::fromLatin1(methods::kHostUiAction), params,
+                                             kUiRequestTimeoutMs);
+    m_pipelineService->track(pluginId, callId, [done](bool ok, const QJsonObject &result) {
+        if (done) done(ok, result);
+    });
+    return true;
+}
+
+bool Kernel::pullPanel(const QString &pluginId, const QString &panelId,
+                       std::function<void(bool, const QJsonObject &)> done)
+{
+    if (panelId.isEmpty() || !m_pipelineService) return false;
+    ProcessHost *host = m_hosts.value(pluginId);
+    if (!host || host->state() != PluginState::Ready || !host->channel()) return false;
+
+    QJsonObject params;
+    params.insert(QStringLiteral("panelId"), panelId);
+    const int callId = host->channel()->call(QString::fromLatin1(methods::kHostPanelPull), params,
+                                             kUiRequestTimeoutMs);
+    m_pipelineService->track(pluginId, callId, [done](bool ok, const QJsonObject &result) {
+        if (done) done(ok, result);
+    });
+    return true;
 }
 
 // ---------------------------------------------------------------------------

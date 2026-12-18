@@ -132,6 +132,23 @@ public:
     /** 插件通过 UiPanelUpdate 推送的面板数据；无数据时返回空对象 */
     QJsonObject panelData(const QString &pluginId, const QString &panelId) const;
 
+    // ---- 宿主→插件 UI 请求（M3.5）----
+
+    /**
+     * 用户触发面板动作：向插件发 HostUiAction 请求（params {slot, actionId, context?}）。
+     * 插件未就绪/无通道返回 false 且不回调；已发出则通过 done 回包（超时按失败回调）。
+     */
+    bool invokeUiAction(const QString &pluginId, const QString &slot, const QString &actionId,
+                        const QJsonObject &context,
+                        std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
+
+    /**
+     * 面板首次可见：向插件发 HostPanelPull 请求（params {panelId}）；
+     * 插件随后用 UiPanelUpdate 推送数据。未就绪返回 false 且不回调。
+     */
+    bool pullPanel(const QString &pluginId, const QString &panelId,
+                   std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
+
     // ---- 消息管道（M4）----
 
     /**
