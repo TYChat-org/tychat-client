@@ -553,6 +553,30 @@ static void testRpcFileProxyUploadIsAsync()
              int(errors::kInvalidParams));
 }
 
+static void testRpcChannelCancelAllFailsPending()
+{
+    RpcChannel ch;
+    int failed = 0;
+    int lastId = 0;
+    int lastCode = 0;
+    QObject::connect(&ch, &RpcChannel::callFailed, [&](int id, int code, const QString &) {
+        ++failed;
+        lastId = id;
+        lastCode = code;
+    });
+    const int a = ch.call(QStringLiteral("HostPing"), QJsonObject(), 10000);
+    Q_UNUSED(a);
+    const int b = ch.call(QStringLiteral("HostPing"), QJsonObject(), 10000);
+    CHECK_EQ(ch.pendingCount(), 2);
+    ch.cancelAll();
+    CHECK_EQ(ch.pendingCount(), 0);
+    CHECK_EQ(failed, 2);
+    CHECK_EQ(lastId, b);
+    CHECK_EQ(lastCode, int(errors::kInvalidState));
+    ch.cancelAll();
+    CHECK_EQ(failed, 2);
+}
+
 int runM2Tests()
 {
     testEventBusFiltersBySubscription();
@@ -569,6 +593,7 @@ int runM2Tests()
     testRpcFileServiceAndDialogs();
     testRpcFileSendAsMessage();
     testRpcFileProxyUploadIsAsync();
+    testRpcChannelCancelAllFailsPending();
 
     std::printf("[m2] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

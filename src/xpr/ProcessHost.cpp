@@ -11,6 +11,7 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <tlhelp32.h>
 #endif
 
 namespace xpr {
@@ -49,6 +50,28 @@ HANDLE createPluginJob()
         return nullptr;
     }
     return job;
+}
+
+/** 恢复以 CREATE_SUSPENDED 启动的进程的全部线程；找不到线程时返回 false */
+bool resumeProcessThreads(DWORD pid)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    bool resumed = false;
+    if (Thread32First(snap, &te)) {
+        do {
+            if (te.th32OwnerProcessID != pid) continue;
+            HANDLE th = OpenThread(THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+            if (!th) continue;
+            if (ResumeThread(th) != static_cast<DWORD>(-1)) resumed = true;
+            CloseHandle(th);
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+    return resumed;
 }
 #endif
 
@@ -164,6 +187,13 @@ bool ProcessHost::start(QString *error)
 
     setState(PluginState::Starting, QStringLiteral("已提交启动请求"));
 
+#ifdef Q_OS_WIN
+    // 以挂起方式启动：先绑定 Job Object 再恢复线程，关闭「已启动但未进 Job」的逃逸窗口
+    m_proc->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags |= CREATE_SUSPENDED;
+    });
+#endif
+
     if (hasNonAscii(m_manifest.dir)) {
         m_log->append(m_manifest.id,
                       QStringLiteral("[警告] 插件目录含非 ASCII 字符：%1\n"
@@ -188,8 +218,27 @@ bool ProcessHost::start(QString *error)
         return false;
     }
 
-    // 资源边界：把插件进程放进独立 Job（失败只警告，不阻塞启动）
-    attachJob();
+#ifdef Q_OS_WIN
+    // 资源边界：对挂起中的插件进程绑定 Job Object；绑定/恢复失败则拒绝运行（fail-closed）
+    if (!attachJob()) {
+        const QString err = QStringLiteral("无法绑定资源边界（Job Object），已拒绝启动");
+        if (m_readyTimer) m_readyTimer->stop();
+        setState(PluginState::Failed, err);
+        m_log->append(m_manifest.id, QStringLiteral("[内核] %1").arg(err), true);
+        killProcessOnly();
+        if (error) *error = err;
+        return false;
+    }
+    if (!resumeProcessThreads(static_cast<DWORD>(m_proc->processId()))) {
+        const QString err = QStringLiteral("无法恢复挂起的插件进程线程，已拒绝启动");
+        if (m_readyTimer) m_readyTimer->stop();
+        setState(PluginState::Failed, err);
+        m_log->append(m_manifest.id, QStringLiteral("[内核] %1").arg(err), true);
+        killProcessOnly();
+        if (error) *error = err;
+        return false;
+    }
+#endif
 
     if (!rpcMode) {
         // 无控制台环境下必须给 EOF，否则交互式插件会永远卡在 getline
@@ -305,28 +354,28 @@ void ProcessHost::terminateUnresponsive()
     killProcessOnly();
 }
 
-void ProcessHost::attachJob()
+bool ProcessHost::attachJob()
 {
 #ifdef Q_OS_WIN
     releaseJob();
-    if (!m_proc) return;
+    if (!m_proc) return false;
     const qint64 pid = m_proc->processId();
-    if (pid <= 0) return;
+    if (pid <= 0) return false;
 
     HANDLE job = createPluginJob();
     if (!job) {
         m_log->append(m_manifest.id,
-                      QStringLiteral("[内核] Job Object 创建失败（跳过资源上限/孤儿回收）"), true);
-        return;
+                      QStringLiteral("[内核] Job Object 创建失败（拒绝启动）"), true);
+        return false;
     }
 
     HANDLE proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE,
                               static_cast<DWORD>(pid));
     if (!proc) {
         CloseHandle(job);
-        m_log->append(m_manifest.id, QStringLiteral("[内核] 无法打开插件进程句柄（跳过 Job 绑定）"),
+        m_log->append(m_manifest.id, QStringLiteral("[内核] 无法打开插件进程句柄（拒绝启动）"),
                       true);
-        return;
+        return false;
     }
 
     const BOOL ok = AssignProcessToJobObject(job, proc);
@@ -335,14 +384,16 @@ void ProcessHost::attachJob()
         const DWORD err = GetLastError();
         CloseHandle(job);
         m_log->append(m_manifest.id,
-                      QStringLiteral("[内核] 无法加入 Job Object（可能受沙箱/嵌套作业限制，跳过）：%1")
+                      QStringLiteral("[内核] 无法加入 Job Object（可能受沙箱/嵌套作业限制，拒绝启动）：%1")
                           .arg(err),
                       true);
-        return;
+        return false;
     }
     m_job = job;
+    return true;
 #else
     // 非 Windows 平台暂无等价资源边界
+    return true;
 #endif
 }
 

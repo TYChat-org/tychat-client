@@ -44,7 +44,7 @@ public:
      */
     int call(const QString &method, const QJsonObject &params, int timeoutMs = 10000);
 
-    /** 进程退出时清空未完成调用（不触发超时信号） */
+    /** 进程退出/通道关闭时取消全部未完成调用，并逐个发 callFailed（-32004 通道已关闭） */
     void cancelAll();
 
     // ---- 主动发送（内核 → 插件）----

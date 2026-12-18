@@ -10,10 +10,12 @@
 #include <QVector>
 
 #include <functional>
+#include <memory>
 
 #include "xpr/HostCallbacks.h"
 #include "xpr/Manifest.h"
 #include "xpr/Pipeline.h"
+#include "xpr/PluginScanner.h"
 #include "xpr/TrustStore.h"
 
 class QThreadPool;
@@ -25,6 +27,9 @@ class EventBus;
 class ProcessHost;
 class PluginLog;
 class RpcDispatcher;
+class HealthMonitor;
+class PipelineService;
+class TrustGate;
 
 /**
  * 插件内核（XPR）。
@@ -76,7 +81,7 @@ public:
     void scanAsync(const QString &appDir);
 
     /** 是否有异步扫描正在进行 */
-    bool isScanning() const { return m_scanning; }
+    bool isScanning() const { return m_scanner && m_scanner->isScanning(); }
 
     QList<Manifest> manifests() const { return m_manifests; }
     int count() const { return int(m_manifests.size()); }
@@ -136,23 +141,23 @@ public:
     void runPipeline(Pipeline::Stage stage, const QJsonObject &message, int budgetMs,
                      std::function<void(const Pipeline::Result &)> done);
 
-    bool pipelineBusy() const { return m_pipeline && m_pipeline->isBusy(); }
+    bool pipelineBusy() const;
 
-    Pipeline *pipeline() const { return m_pipeline; }
+    Pipeline *pipeline() const;
 
     // ---- 信任（M4.5）----
 
     /** 注入信任存储（不接管所有权）；默认用 QSettings */
     void setTrustStore(TrustStore *store);
 
-    /** 当前清单与用户上次确认的哈希是否一致 */
+    /** 当前插件内容指纹与用户上次确认的是否一致 */
     TrustInfo trustInfo(const QString &id) const;
 
-    /** 记录「当前清单已被信任」，并把清单声明的全部权限写入授权列表（旧行为/兼容） */
+    /** 记录「当前插件内容已被信任」，并把清单声明的全部权限写入授权列表（旧行为/兼容） */
     void trust(const QString &id);
 
     /**
-     * 记录「当前清单已被信任」，但只授予 grants 中列出的权限。
+     * 记录「当前插件内容已被信任」，但只授予 grants 中列出的权限。
      * 用于确认框的逐项勾选：未勾选的权限不会被授予（可传空列表 = 只信任不授权）。
      */
     void trustWithGrants(const QString &id, const QStringList &grants);
@@ -162,7 +167,7 @@ public:
 
     /**
      * 该插件的某项权限是否已被用户授予。
-     * 判定链：清单哈希一致（已信任） && 授权列表包含该权限。
+     * 判定链：内容指纹一致（已信任） && 授权列表包含该权限。
      */
     bool isAuthorized(const QString &id, const QString &permission) const;
 
@@ -188,23 +193,7 @@ signals:
     /** 插件通过 UiPanelUpdate 推送的面板数据（M3 渲染器消费） */
     void panelUpdated(const QString &pluginId, const QJsonObject &payload);
 
-public:
-    /**
-     * 内部接口：后台扫描任务回填单个目录的结果。
-     * 只允许由 DirScanTask 在**主线程**通过队列调用。
-     */
-    void onDirScanned(int generation, int index, Manifest manifest, const QString &reason);
-
 private:
-    /** 单个插件目录的扫描结果（同步与异步共用） */
-    struct DirResult
-    {
-        QString dir;
-        Manifest manifest;
-        QString reason;
-        bool ready = false;
-    };
-
     const Manifest *findByIdPtr(const QString &id) const;
     void rejectDependencyCycles();
     void handlePluginNotification(const QString &id, const QString &method, const QJsonObject &params);
@@ -219,28 +208,8 @@ private:
     /** UiPanelUpdate 落地：存数据 + 转发信号 */
     void onPanelUpdated(const QString &pluginId, const QJsonObject &payload);
 
-    /** 该阶段按 priority 排好序的参与插件 */
-    QStringList pipelineParticipants(Pipeline::Stage stage) const;
-
-    /** 向单个插件发起管道请求 */
-    void invokePipelinePlugin(const QString &pluginId, Pipeline::Stage stage,
-                              const QJsonObject &message,
-                              std::function<void(const QJsonObject &)> callback);
-
-    /** 内核发起的请求有了结果：查表回调 */
-    void onRpcCallFinished(const QString &pluginId, int callId, const QJsonValue &result,
-                           int code, const QString &message);
-
-    /** 对已握手的插件发存活检查（HostPing） */
-    void pingReadyPlugins();
-
-    /** 枚举 ExPlugin 下的候选插件目录（主线程，只做目录列举） */
-    static QList<QString> enumeratePluginDirs(const QString &appDir);
-
     /** 对一批目录结果做对账、去重、状态写回与环检测 —— 同步/异步的唯一合并入口 */
-    void applyResults(const QVector<DirResult> &slots);
-
-    void finishAsyncScan(int generation);
+    void applyResults(const QVector<ScanItem> &slots);
 
     QList<Manifest> m_manifests;
     QList<Rejection> m_rejections;
@@ -256,28 +225,14 @@ private:
     /** key = pluginId + "/" + panelId */
     QHash<QString, QJsonObject> m_panelData;
 
-    // ---- 消息管道（M4）----
-    Pipeline *m_pipeline = nullptr;
-    /** key = pluginId + "#" + callId；ok 表示插件是否正常回包 */
-    QHash<QString, std::function<void(bool, const QJsonObject &)>> m_calls;
-    QTimer *m_pingTimer = nullptr;
-
-    /** HostPing 连续失败计数（达到阈值判定失联并触发重启/熔断） */
-    QHash<QString, int> m_pingFailures;
-
     /** restart() 请求：等进程优雅停止后自动重新 start */
     QSet<QString> m_restartAfterStop;
 
-    // ---- 信任（M4.5）----
-    TrustStore *m_trust = nullptr;        // 当前使用的存储（可能是注入的）
-    TrustStore *m_ownedTrust = nullptr;   // 默认实现，析构时释放
-
-    // ---- 异步扫描状态 ----
-    QThreadPool *m_pool = nullptr;
-    int m_scanGeneration = 0;
-    int m_pendingScanCount = 0;
-    bool m_scanning = false;
-    QVector<DirResult> m_scanSlots;
+    // ---- 从 Kernel 拆出的服务（保持公共接口不变）----
+    PluginScanner *m_scanner = nullptr;                 // 目录扫描/异步任务
+    std::unique_ptr<TrustGate> m_trustGate;             // 信任存储与权限判定
+    std::unique_ptr<PipelineService> m_pipelineService; // 管道与待回包调用表
+    HealthMonitor *m_health = nullptr;                  // HostPing 存活监控
 };
 
 } // namespace xpr

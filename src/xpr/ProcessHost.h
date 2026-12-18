@@ -86,7 +86,8 @@ private:
     /** 只终止进程（不设置"用户请求停止"标志）：终态失败/失联路径用 */
     void killProcessOnly();
     /** 把已启动的进程绑定到 Job Object（Windows：KILL_ON_JOB_CLOSE + 内存/进程上限） */
-    void attachJob();
+    /** 把进程加入 Job Object（资源边界）；失败返回 false，调用方必须拒绝运行 */
+    bool attachJob();
     void releaseJob();
 
     Manifest m_manifest;

@@ -1,5 +1,7 @@
 #include "xpr/RpcChannel.h"
 
+#include <QList>
+
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QTimer>
@@ -95,13 +97,22 @@ int RpcChannel::call(const QString &method, const QJsonObject &params, int timeo
 
 void RpcChannel::cancelAll()
 {
-    for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
+    if (m_pending.isEmpty()) return;
+
+    // 先收集并清空待回包表，再逐个发 callFailed：让 Kernel 的调用表（管道/ping）
+    // 立刻收到结果并清理，不再依赖 callId 复用覆盖（评审遗留项）
+    QList<int> ids;
+    for (auto it = m_pending.constBegin(); it != m_pending.constEnd(); ++it) {
+        ids.append(it.key().toInt());
         if (it.value().timer) {
             it.value().timer->stop();
             it.value().timer->deleteLater();
         }
     }
     m_pending.clear();
+    for (int id : ids) {
+        emit callFailed(id, errors::kInvalidState, QStringLiteral("通道已关闭，调用已取消"));
+    }
 }
 
 void RpcChannel::sendNotification(const QString &method, const QJsonValue &params)
