@@ -3,6 +3,8 @@
 #include <QByteArray>
 #include <QString>
 
+#include <functional>
+
 namespace tychat {
 
 /** .xprplugin 头部（384 字节）的解析结果 */
@@ -36,11 +38,18 @@ public:
     /**
      * 完整校验并安装到 <pluginBaseDir>/<id>。
      *
-     * @param overwrite 目标已存在时是否覆盖（旧目录先挪开，成功后删除）
+     * 只接受客户端插件包（flags bit0=0）；服务端包由安装管理器处理。
+     * 覆盖已有插件时先备份旧目录到 <pluginBaseDir>/.backups/<id>-<时间戳>（保留），
+     * 再替换；替换失败回滚旧目录。备份前调用 stopRunning 让宿主停止运行中的插件。
+     *
+     * @param overwrite 目标已存在时是否覆盖
      * @param installedId 成功时写入安装的插件 id
+     * @param stopRunning 覆盖前回调：返回 false（可写 error）则中止，旧目录不动；
+     *        未提供时由调用方保证没有运行中的同 id 插件
      */
     static bool install(const QString &packagePath, const QString &pluginBaseDir,
-                        bool overwrite, QString *installedId, QString *error);
+                        bool overwrite, QString *installedId, QString *error,
+                        const std::function<bool(const QString &id, QString *error)> &stopRunning = {});
 
     /** 相对路径安全校验（与打包器同一套规则）。 */
     static bool isSafeRelativePath(const QString &path);

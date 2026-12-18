@@ -1,6 +1,7 @@
 #include "core/PluginPackage.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,6 +17,12 @@ namespace {
 constexpr int kHeaderSize = 384;
 constexpr quint32 kFormatVersion = 1;
 constexpr quint32 kArchiveVersion = 1;
+
+// 输入上限（与 docs/xprplugin-format.md 一致；读取方先检查上限再分配/解压）
+constexpr quint64 kMaxPayloadBytes = 256ull * 1024 * 1024;   // 256 MiB
+constexpr quint64 kMaxArchiveBytes = 256ull * 1024 * 1024;   // 256 MiB（总解压量）
+constexpr quint32 kMaxFileCount = 20000;
+constexpr quint64 kMaxSingleFileBytes = 128ull * 1024 * 1024; // 128 MiB
 
 QByteArray magicBytes()
 {
@@ -88,11 +95,80 @@ void setError(QString *error, const QString &msg)
     if (error) *error = msg;
 }
 
+bool isReservedDeviceName(const QString &seg)
+{
+    QString base = seg.section(QLatin1Char('.'), 0, 0);
+    while (!base.isEmpty() &&
+           (base.endsWith(QLatin1Char(' ')) || base.endsWith(QLatin1Char('.')))) {
+        base.chop(1);
+    }
+    base = base.toUpper();
+    static const char *const kNames[] = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+    for (const char *n : kNames) {
+        if (base == QLatin1String(n)) return true;
+    }
+    return false;
+}
+
+bool isValidPathSegment(const QString &s)
+{
+    if (s.isEmpty() || s == QLatin1String(".") || s == QLatin1String("..")) return false;
+    if (s.endsWith(QLatin1Char('.')) || s.endsWith(QLatin1Char(' '))) return false;
+    for (const QChar &c : s) {
+        const ushort u = c.unicode();
+        if (u < 0x20) return false;
+        if (u == '<' || u == '>' || u == '"' || u == '|' || u == '?' || u == '*') return false;
+    }
+    return !isReservedDeviceName(s);
+}
+
+/** 唯一备份目录名：<backupRoot>/<id>-yyyyMMdd-HHmmss（同秒冲突接毫秒/数字，不插额外连字符） */
+QString uniqueBackupPath(const QString &backupRoot, const QString &id)
+{
+    const QDateTime now = QDateTime::currentDateTime();
+    QString name = QStringLiteral("%1-%2").arg(id, now.toString(QStringLiteral("yyyyMMdd-HHmmss")));
+    QString path = backupRoot + QLatin1Char('/') + name;
+    if (QFileInfo::exists(path)) {
+        name = QStringLiteral("%1-%2").arg(id, now.toString(QStringLiteral("yyyyMMdd-HHmmsszzz")));
+        path = backupRoot + QLatin1Char('/') + name;
+        int n = 2;
+        while (QFileInfo::exists(path)) {
+            path = backupRoot + QLatin1Char('/') + name + QString::number(n);
+            ++n;
+        }
+    }
+    return path;
+}
+
+bool copyDirRecursive(const QString &from, const QString &to)
+{
+    QDir src(from);
+    if (!src.exists()) return false;
+    if (!QDir().mkpath(to)) return false;
+
+    const QFileInfoList items =
+        src.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden);
+    for (const QFileInfo &e : items) {
+        const QString dst = to + QLatin1Char('/') + e.fileName();
+        if (e.isDir()) {
+            if (!copyDirRecursive(e.absoluteFilePath(), dst)) return false;
+        } else {
+            QFile::remove(dst);
+            if (!QFile::copy(e.absoluteFilePath(), dst)) return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool PluginPackage::isSafeRelativePath(const QString &path)
 {
-    if (path.isEmpty() || path.size() > 1024) return false;
+    if (path.isEmpty() || path.toUtf8().size() > 1024) return false;
     if (path.startsWith(QLatin1Char('/')) || path.contains(QLatin1Char('\\')) ||
         path.contains(QLatin1Char(':'))) {
         return false;
@@ -100,7 +176,7 @@ bool PluginPackage::isSafeRelativePath(const QString &path)
 
     const QStringList segs = path.split(QLatin1Char('/'));
     for (const QString &s : segs) {
-        if (s.isEmpty() || s == QLatin1String(".") || s == QLatin1String("..")) return false;
+        if (!isValidPathSegment(s)) return false;
     }
     return true;
 }
@@ -152,24 +228,42 @@ bool PluginPackage::readHeader(const QString &path, PluginPackageHeader *out, QS
     }
 
     const quint64 payloadSize = le64(h, 28);
+    if (payloadSize > kMaxPayloadBytes) {
+        setError(error, QStringLiteral("payloadSize 超过上限（%1 字节）：%2")
+                            .arg(kMaxPayloadBytes)
+                            .arg(payloadSize));
+        return false;
+    }
     if (quint64(kHeaderSize) + payloadSize > quint64(fileSize)) {
         setError(error, QStringLiteral("payload 越界（头部声明 %1 字节，实际文件只有 %2）")
                             .arg(payloadSize)
                             .arg(fileSize));
         return false;
     }
+    const quint32 archiveSize = le32(h, 20);
+    const quint32 fileCount = le32(h, 264);
+    if (quint64(archiveSize) > kMaxArchiveBytes) {
+        setError(error, QStringLiteral("archiveSize 超过上限（%1 字节）：%2")
+                            .arg(kMaxArchiveBytes)
+                            .arg(archiveSize));
+        return false;
+    }
+    if (fileCount > kMaxFileCount) {
+        setError(error, QStringLiteral("fileCount 超过上限（%1）：%2").arg(kMaxFileCount).arg(fileCount));
+        return false;
+    }
 
     PluginPackageHeader hdr;
     hdr.formatVersion = formatVersion;
     hdr.flags = le32(h, 16);
-    hdr.archiveSize = le32(h, 20);
+    hdr.archiveSize = archiveSize;
     hdr.payloadSize = payloadSize;
     hdr.payloadSha256 = h.mid(36, 32);
     hdr.pluginId = fixedString(h, 72, 64);
     hdr.pluginName = fixedString(h, 136, 64);
     hdr.pluginVersion = fixedString(h, 200, 32);
     hdr.manifestSha256 = h.mid(232, 32);
-    hdr.fileCount = le32(h, 264);
+    hdr.fileCount = fileCount;
     hdr.headerCrc32 = wantedCrc;
 
     if (!isValidId(hdr.pluginId)) {
@@ -182,10 +276,17 @@ bool PluginPackage::readHeader(const QString &path, PluginPackageHeader *out, QS
 }
 
 bool PluginPackage::install(const QString &packagePath, const QString &pluginBaseDir, bool overwrite,
-                            QString *installedId, QString *error)
+                            QString *installedId, QString *error,
+                            const std::function<bool(const QString &id, QString *error)> &stopRunning)
 {
     PluginPackageHeader hdr;
     if (!readHeader(packagePath, &hdr, error)) return false;
+
+    // 客户端安装路径只接受客户端插件包（flags bit0 = 0）；服务端包交给安装管理器
+    if ((hdr.flags & 1u) != 0) {
+        setError(error, QStringLiteral("这是服务端插件包，不能在客户端安装"));
+        return false;
+    }
 
     QFile f(packagePath);
     if (!f.open(QIODevice::ReadOnly)) {
@@ -245,7 +346,7 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
     QList<Entry> entries;
     entries.reserve(int(count));
 
-    QSet<QString> seen;
+    QSet<QString> seen; // 大小写折叠后的路径 key
     int pos = 12;
 
     for (quint32 i = 0; i < count; ++i) {
@@ -259,11 +360,23 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
             setError(error, QStringLiteral("归档条目 %1 路径非法或越界").arg(i));
             return false;
         }
-        const QString rel = QString::fromUtf8(archive.mid(pos, pathLen));
+        const QByteArray relRaw = archive.mid(pos, pathLen);
         pos += pathLen;
+        const QString rel = QString::fromUtf8(relRaw);
+        if (rel.toUtf8() != relRaw) {
+            setError(error, QStringLiteral("归档条目 %1 路径不是合法 UTF-8").arg(i));
+            return false;
+        }
 
         const quint32 size = le32(archive, pos);
         pos += 4;
+        if (quint64(size) > kMaxSingleFileBytes) {
+            setError(error, QStringLiteral("归档条目 %1 超过单文件上限（%2 字节）：%3")
+                                .arg(i)
+                                .arg(kMaxSingleFileBytes)
+                                .arg(size));
+            return false;
+        }
         if (quint64(pos) + size > quint64(archive.size())) {
             setError(error, QStringLiteral("归档条目 %1 数据越界").arg(i));
             return false;
@@ -275,11 +388,12 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
             setError(error, QStringLiteral("归档包含不安全路径：%1").arg(rel));
             return false;
         }
-        if (seen.contains(rel)) {
-            setError(error, QStringLiteral("归档包含重复路径：%1").arg(rel));
+        const QString key = rel.toCaseFolded();
+        if (seen.contains(key)) {
+            setError(error, QStringLiteral("归档包含重复或大小写冲突的路径：%1").arg(rel));
             return false;
         }
-        seen.insert(rel);
+        seen.insert(key);
         entries.append({rel, data});
     }
 
@@ -292,7 +406,7 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
     for (const Entry &e : entries) {
         const QStringList segs = e.path.split(QLatin1Char('/'));
         for (int i = 1; i < segs.size(); ++i) {
-            if (seen.contains(segs.mid(0, i).join(QLatin1Char('/')))) {
+            if (seen.contains(segs.mid(0, i).join(QLatin1Char('/')).toCaseFolded())) {
                 setError(error, QStringLiteral("路径冲突：%1").arg(e.path));
                 return false;
             }
@@ -359,7 +473,7 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
     }
 
     const QString finalDir = base.absoluteFilePath(id);
-    QString backupDir;
+    QString oldDir;
 
     if (QFileInfo::exists(finalDir)) {
         if (!overwrite) {
@@ -367,8 +481,36 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
             setError(error, QStringLiteral("插件 %1 已存在").arg(id));
             return false;
         }
-        backupDir = QStringLiteral("%1.old-%2").arg(finalDir, token);
-        if (!QDir().rename(finalDir, backupDir)) {
+
+        // 覆盖前先让宿主停止运行中的同 id 插件（回调未提供时由调用方保证）
+        if (stopRunning) {
+            QString stopErr;
+            if (!stopRunning(id, &stopErr)) {
+                cleanup();
+                setError(error, stopErr.isEmpty()
+                                    ? QStringLiteral("无法停止运行中的插件：%1").arg(id)
+                                    : stopErr);
+                return false;
+            }
+        }
+
+        // 按格式文档 §3 先备份旧目录到 <插件根>/.backups/<id>-<时间戳>（保留）
+        const QString backupRoot = pluginBaseDir + QStringLiteral("/.backups");
+        if (!QDir().mkpath(backupRoot)) {
+            cleanup();
+            setError(error, QStringLiteral("无法创建备份目录：%1").arg(backupRoot));
+            return false;
+        }
+        const QString backupPath = uniqueBackupPath(backupRoot, id);
+        if (!copyDirRecursive(finalDir, backupPath)) {
+            QDir(backupPath).removeRecursively();
+            cleanup();
+            setError(error, QStringLiteral("备份现有插件失败：%1").arg(backupPath));
+            return false;
+        }
+
+        oldDir = QStringLiteral("%1.old-%2").arg(finalDir, token);
+        if (!QDir().rename(finalDir, oldDir)) {
             cleanup();
             setError(error, QStringLiteral("无法挪开已有插件目录：%1").arg(finalDir));
             return false;
@@ -377,12 +519,12 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
 
     if (!QDir().rename(staging, finalDir)) {
         cleanup();
-        if (!backupDir.isEmpty()) QDir().rename(backupDir, finalDir);
+        if (!oldDir.isEmpty()) QDir().rename(oldDir, finalDir);
         setError(error, QStringLiteral("无法安装到 %1").arg(finalDir));
         return false;
     }
 
-    if (!backupDir.isEmpty()) QDir(backupDir).removeRecursively();
+    if (!oldDir.isEmpty()) QDir(oldDir).removeRecursively();
 
     if (installedId) *installedId = id;
     return true;

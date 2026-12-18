@@ -107,30 +107,20 @@ static QByteArray makeArchive(const QList<QPair<QString, QByteArray>> &files)
     return out;
 }
 
-static QByteArray makePackage(const QString &id, const QString &name, const QString &version,
-                              const QList<QPair<QString, QByteArray>> &files,
-                              QByteArray *outManifest = nullptr)
+static QByteArray makePackageFromArchive(const QString &id, const QString &name,
+                                         const QString &version, const QByteArray &manifest,
+                                         const QByteArray &archive, quint32 fileCount,
+                                         quint32 flags = 0)
 {
-    const QByteArray archive = makeArchive(files);
-
     // 与 xprpack 一致：zlib 流（去掉 qCompress 的 4 字节长度前缀）
     const QByteArray qtZ = qCompress(archive, 9);
     const QByteArray payload = qtZ.mid(4);
-
-    QByteArray manifest;
-    for (const auto &f : files) {
-        if (f.first == QLatin1String("plugin.json")) {
-            manifest = f.second;
-            break;
-        }
-    }
-    if (outManifest) *outManifest = manifest;
 
     QByteArray h(384, '\0');
     std::memcpy(h.data(), "XPRPLUG\0", 8);
     put32(h, 8, 1);                 // formatVersion
     put32(h, 12, 384);              // headerSize
-    put32(h, 16, 0);                // flags
+    put32(h, 16, flags);            // flags
     put32(h, 20, quint32(archive.size())); // archiveSize
     put32(h, 24, 384);              // payloadOffset
     put32(h, 28, quint32(payload.size()));
@@ -141,10 +131,35 @@ static QByteArray makePackage(const QString &id, const QString &name, const QStr
     putText(h, 136, 64, name.toUtf8());
     putText(h, 200, 32, version.toUtf8());
     std::memcpy(h.data() + 232, sha256(manifest).constData(), 32);
-    put32(h, 264, quint32(files.size()));
+    put32(h, 264, fileCount);
     put32(h, 268, crc32(h, 268));
 
     return h + payload;
+}
+
+static QByteArray makePackage(const QString &id, const QString &name, const QString &version,
+                              const QList<QPair<QString, QByteArray>> &files,
+                              QByteArray *outManifest = nullptr)
+{
+    QByteArray manifest;
+    for (const auto &f : files) {
+        if (f.first == QLatin1String("plugin.json")) {
+            manifest = f.second;
+            break;
+        }
+    }
+    if (outManifest) *outManifest = manifest;
+    return makePackageFromArchive(id, name, version, manifest, makeArchive(files),
+                                  quint32(files.size()));
+}
+
+/** 改头部字段并重算头部 CRC（仅用于构造超限/非法头部样本） */
+static QByteArray patchHeader(QByteArray pkg, int off, quint64 value, bool wide)
+{
+    put32(pkg, off, quint32(value & 0xffffffffu));
+    if (wide) put32(pkg, off + 4, quint32(value >> 32));
+    put32(pkg, 268, crc32(pkg, 268));
+    return pkg;
 }
 
 static QString manifestJson(const QString &id, const QString &name, const QString &version)
@@ -353,6 +368,203 @@ static void testRealHubPackage()
     CHECK(QFile::exists(dir + QStringLiteral("/ExPlugin/hub/TYChat-backend.exe")));
 }
 
+static void testInputLimits()
+{
+    const QString dir = tmpBase(QStringLiteral("limits"));
+    const QString m = manifestJson(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("1.0.0"));
+    const QByteArray good = makePackage(QStringLiteral("demo"), QStringLiteral("演示"),
+                                        QStringLiteral("1.0.0"),
+                                        {{QStringLiteral("plugin.json"), m.toUtf8()}});
+
+    // payloadSize 超限（256 MiB + 1）
+    {
+        const QString path = dir + QStringLiteral("/payload-over.xprplugin");
+        writeFile(path, patchHeader(good, 28, 256ull * 1024 * 1024 + 1, true));
+        PluginPackageHeader hdr;
+        QString err;
+        CHECK(!PluginPackage::readHeader(path, &hdr, &err));
+        CHECK(err.contains(QStringLiteral("payloadSize")));
+    }
+    // archiveSize 超限
+    {
+        const QString path = dir + QStringLiteral("/archive-over.xprplugin");
+        writeFile(path, patchHeader(good, 20, 256ull * 1024 * 1024 + 1, false));
+        PluginPackageHeader hdr;
+        QString err;
+        CHECK(!PluginPackage::readHeader(path, &hdr, &err));
+        CHECK(err.contains(QStringLiteral("archiveSize")));
+    }
+    // fileCount 超限
+    {
+        const QString path = dir + QStringLiteral("/count-over.xprplugin");
+        writeFile(path, patchHeader(good, 264, 20001, false));
+        PluginPackageHeader hdr;
+        QString err;
+        CHECK(!PluginPackage::readHeader(path, &hdr, &err));
+        CHECK(err.contains(QStringLiteral("fileCount")));
+    }
+    // 归档内单文件 dataSize 超限（声明 128 MiB+1，实际不提供数据）
+    {
+        QByteArray archive("XARCH1\0\0", 8);
+        QByteArray cnt(4, '\0');
+        put32(cnt, 0, 2);
+        archive += cnt;
+
+        const QByteArray mPath("plugin.json");
+        QByteArray lb(2, '\0');
+        lb[0] = char(mPath.size());
+        archive += lb;
+        archive += mPath;
+        QByteArray sb(4, '\0');
+        put32(sb, 0, quint32(m.toUtf8().size()));
+        archive += sb;
+        archive += m.toUtf8();
+
+        const QByteArray bPath("big.bin");
+        lb = QByteArray(2, '\0');
+        lb[0] = char(bPath.size());
+        archive += lb;
+        archive += bPath;
+        QByteArray bigSize(4, '\0');
+        put32(bigSize, 0, 128u * 1024 * 1024 + 1);
+        archive += bigSize;
+
+        const QString path = dir + QStringLiteral("/single-over.xprplugin");
+        writeFile(path, makePackageFromArchive(QStringLiteral("big"), QStringLiteral("大"),
+                                               QStringLiteral("1.0.0"), m.toUtf8(), archive, 2));
+        QString id, err;
+        CHECK(!PluginPackage::install(path, dir + QStringLiteral("/ExPlugin"), false, &id, &err));
+        CHECK(err.contains(QStringLiteral("单文件上限")));
+    }
+}
+
+static void testCaseInsensitiveDuplicate()
+{
+    const QString dir = tmpBase(QStringLiteral("casedup"));
+    const QString pkg = dir + QStringLiteral("/dup.xprplugin");
+    const QString m = manifestJson(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("1.0.0"));
+    const QList<QPair<QString, QByteArray>> files = {
+        {QStringLiteral("plugin.json"), m.toUtf8()},
+        {QStringLiteral("PLUGIN.JSON"), QByteArray("{}")},
+    };
+    writeFile(pkg, makePackage(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("1.0.0"), files));
+    QString id, err;
+    CHECK(!PluginPackage::install(pkg, dir + QStringLiteral("/ExPlugin"), false, &id, &err));
+    CHECK(err.contains(QStringLiteral("重复")) || err.contains(QStringLiteral("大小写")));
+    CHECK(!QFile::exists(dir + QStringLiteral("/ExPlugin/demo/plugin.json")));
+
+    // 大小写混写的文件/目录冲突：A.txt 与 a.txt/inner.txt
+    const QString pkg2 = dir + QStringLiteral("/conflict.xprplugin");
+    writeFile(pkg2, makePackage(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("1.0.0"),
+                                {{QStringLiteral("plugin.json"), m.toUtf8()},
+                                 {QStringLiteral("A.txt"), QByteArray("x")},
+                                 {QStringLiteral("a.txt/inner.txt"), QByteArray("y")}}));
+    QString id2, err2;
+    CHECK(!PluginPackage::install(pkg2, dir + QStringLiteral("/ExPlugin"), false, &id2, &err2));
+    CHECK(err2.contains(QStringLiteral("路径冲突")));
+}
+
+static void testWindowsNameRules()
+{
+    CHECK(PluginPackage::isSafeRelativePath(QStringLiteral("a.txt")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("CON")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("sub/con.txt")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("AUX")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("COM1")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("lpt9.log")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("a/b.")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("a/b ")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("a<b")));
+    CHECK(!PluginPackage::isSafeRelativePath(QStringLiteral("a|b")));
+    CHECK(PluginPackage::isSafeRelativePath(QStringLiteral("COM10.txt")));
+    CHECK(PluginPackage::isSafeRelativePath(QStringLiteral("console.txt")));
+
+    const QString dir = tmpBase(QStringLiteral("reserved"));
+    const QString pkg = dir + QStringLiteral("/reserved.xprplugin");
+    const QString m = manifestJson(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("1.0.0"));
+    writeFile(pkg, makePackage(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("1.0.0"),
+                               {{QStringLiteral("plugin.json"), m.toUtf8()},
+                                {QStringLiteral("sub/CON.txt"), QByteArray("x")}}));
+    QString id, err;
+    CHECK(!PluginPackage::install(pkg, dir + QStringLiteral("/ExPlugin"), false, &id, &err));
+    CHECK(err.contains(QStringLiteral("不安全路径")));
+}
+
+static void testServerPackageRejected()
+{
+    const QString dir = tmpBase(QStringLiteral("serverpkg"));
+    const QString pkg = dir + QStringLiteral("/srv.xprplugin");
+    const QString m = manifestJson(QStringLiteral("srv"), QStringLiteral("服务端"), QStringLiteral("1.0.0"));
+    const QByteArray archive = makeArchive({{QStringLiteral("server-plugin.json"), m.toUtf8()}});
+    writeFile(pkg, makePackageFromArchive(QStringLiteral("srv"), QStringLiteral("服务端"),
+                                          QStringLiteral("1.0.0"), m.toUtf8(), archive, 1, 1));
+    QString id, err;
+    CHECK(!PluginPackage::install(pkg, dir + QStringLiteral("/ExPlugin"), false, &id, &err));
+    CHECK(err.contains(QStringLiteral("服务端插件包")));
+}
+
+static void testOverwriteBackupAndStop()
+{
+    const QString dir = tmpBase(QStringLiteral("backup"));
+    const QString base = dir + QStringLiteral("/ExPlugin");
+    const QString pkg = dir + QStringLiteral("/demo.xprplugin");
+
+    const QString m1 = manifestJson(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("1.0.0"));
+    writeFile(pkg, makePackage(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("1.0.0"),
+                               {{QStringLiteral("plugin.json"), m1.toUtf8()},
+                                {QStringLiteral("old.txt"), QByteArray("old")}}));
+    QString id, err;
+    CHECK(PluginPackage::install(pkg, base, false, &id, &err));
+
+    // 覆盖：先回调宿主停止插件，再备份旧目录（保留），再替换
+    const QString m2 = manifestJson(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("2.0.0"));
+    writeFile(pkg, makePackage(QStringLiteral("demo"), QStringLiteral("演示"), QStringLiteral("2.0.0"),
+                               {{QStringLiteral("plugin.json"), m2.toUtf8()},
+                                {QStringLiteral("new.txt"), QByteArray("new")}}));
+    bool stopCalled = false;
+    bool oldStillThereAtStop = false;
+    bool ok = PluginPackage::install(pkg, base, true, &id, &err,
+                                     [&](const QString &sid, QString *) {
+                                         stopCalled = true;
+                                         oldStillThereAtStop =
+                                             QFile::exists(base + QStringLiteral("/demo/old.txt"));
+                                         return sid == QStringLiteral("demo");
+                                     });
+    CHECK(ok);
+    CHECK(stopCalled);
+    CHECK(oldStillThereAtStop);
+    CHECK(QFile::exists(base + QStringLiteral("/demo/new.txt")));
+    CHECK(!QFile::exists(base + QStringLiteral("/demo/old.txt")));
+
+    const QString backups = base + QStringLiteral("/.backups");
+    QDir bdir(backups);
+    const QStringList entries =
+        bdir.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name);
+    CHECK(entries.size() >= 1);
+    QString backupDir;
+    for (const QString &name : entries) {
+        if (name.startsWith(QStringLiteral("demo-"))) backupDir = backups + '/' + name;
+    }
+    CHECK(!backupDir.isEmpty());
+    if (!backupDir.isEmpty()) {
+        CHECK(QFile::exists(backupDir + QStringLiteral("/old.txt")));
+        CHECK(QFile::exists(backupDir + QStringLiteral("/plugin.json")));
+    }
+
+    // 停止回调返回 false：中止覆盖，旧目录原样且不新增备份
+    const int before = entries.size();
+    const bool refused = PluginPackage::install(pkg, base, true, &id, &err,
+        [](const QString &, QString *e) {
+            if (e) *e = QStringLiteral("插件仍在运行");
+            return false;
+        });
+    CHECK(!refused);
+    CHECK(err.contains(QStringLiteral("仍在运行")));
+    CHECK(QFile::exists(base + QStringLiteral("/demo/new.txt")));
+    CHECK_EQ(bdir.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name).size(),
+             before);
+}
+
 int runPluginPackageTests()
 {
     testValidInstall();
@@ -363,6 +575,11 @@ int runPluginPackageTests()
     testMissingManifest();
     testOverwritePolicy();
     testSafePathRules();
+    testInputLimits();
+    testCaseInsensitiveDuplicate();
+    testWindowsNameRules();
+    testServerPackageRejected();
+    testOverwriteBackupAndStop();
     testRealHubPackage();
 
     std::printf("[pluginpackage] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
