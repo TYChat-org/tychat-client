@@ -27,6 +27,7 @@ PluginInfo projectToLegacy(const xpr::Manifest &m)
     info.builtin = (m.runtimeType == xpr::RuntimeType::InProcess);
     info.entry = m.isProcess() ? m.entry : QString();
     info.permissions = m.permissions;
+    info.configFields = m.configFields;
     info.menuTitle = m.menuTitle;
     info.statusFile = m.statusFile.isEmpty() ? QString() : xpr::Kernel::expandPath(m.statusFile);
 

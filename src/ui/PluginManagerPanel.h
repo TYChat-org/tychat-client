@@ -42,6 +42,7 @@ private slots:
     void onOpenDir();
     void onStart();
     void onManageTrust();
+    void onSettings();
     void onRevokeTrust();
     void onStop();
     void onRestart();
@@ -80,6 +81,7 @@ private:
     QPushButton *m_restartBtn = nullptr;
     QPushButton *m_trustBtn = nullptr;
     QPushButton *m_revokeBtn = nullptr;
+    QPushButton *m_settingsBtn = nullptr;
 };
 
 } // namespace tychat

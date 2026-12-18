@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QSet>
 
 #include <algorithm>
 
@@ -19,6 +20,54 @@ namespace {
 QString trimmedString(const QJsonObject &o, const QString &key)
 {
     return o.value(key).toString().trimmed();
+}
+
+/** 配置 key 规则与 RpcDispatcher::isValidKey 一致：1–128 个 ASCII 字母数字 . _ - : */
+bool isValidConfigKey(const QString &key)
+{
+    if (key.isEmpty() || key.size() > 128) return false;
+    for (const QChar &c : key) {
+        const ushort u = c.unicode();
+        const bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9')
+                        || u == '.' || u == '_' || u == '-' || u == ':';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/** 解析 contributes.configuration.fields[]：无效 key、重复 key、未知类型按规则跳过/降级 */
+QList<ConfigField> parseConfigFields(const QJsonObject &cfg)
+{
+    QList<ConfigField> out;
+    QSet<QString> seen;
+    for (const QJsonValue &fv : cfg.value(QStringLiteral("fields")).toArray()) {
+        if (!fv.isObject()) continue;
+        const QJsonObject fo = fv.toObject();
+        ConfigField f;
+        f.key = trimmedString(fo, QStringLiteral("key"));
+        if (!isValidConfigKey(f.key) || seen.contains(f.key)) continue;
+        f.type = trimmedString(fo, QStringLiteral("type")).toLower();
+        if (f.type != QLatin1String("string") && f.type != QLatin1String("text")
+            && f.type != QLatin1String("int") && f.type != QLatin1String("bool")
+            && f.type != QLatin1String("enum")) {
+            f.type = QStringLiteral("string");
+        }
+        f.title = trimmedString(fo, QStringLiteral("title"));
+        if (f.title.isEmpty()) f.title = f.key;
+        f.description = fo.value(QStringLiteral("description")).toString();
+        f.secret = fo.value(QStringLiteral("secret")).toBool(false);
+        for (const QJsonValue &ov : fo.value(QStringLiteral("options")).toArray()) {
+            if (ov.isString()) f.options.append(ov.toString());
+        }
+        if (f.type == QLatin1String("enum") && f.options.isEmpty()) f.type = QStringLiteral("string");
+        if (fo.contains(QStringLiteral("default"))) {
+            f.hasDefault = true;
+            f.defaultValue = fo.value(QStringLiteral("default"));
+        }
+        seen.insert(f.key);
+        out.append(f);
+    }
+    return out;
 }
 
 /** 解析 v2 的 contributes.menus[]，也接受 v1 的 ui.menu[] 同构数组。 */
@@ -166,6 +215,7 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
             if (c.isString()) m.capabilities.append(c.toString());
         }
         parseMenus(contributes.value(QStringLiteral("menus")).toArray(), m.id, &m.menus);
+        m.configFields = parseConfigFields(contributes.value(QStringLiteral("configuration")).toObject());
 
         for (const QJsonValue &pv : contributes.value(QStringLiteral("panels")).toArray()) {
             if (pv.isObject()) parsePanel(pv.toObject(), m.id, &m.panels);

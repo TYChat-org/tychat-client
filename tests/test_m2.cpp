@@ -1,8 +1,12 @@
 // M2 测试：事件总线的订阅/异步派发，RPC 分发的方法与错误码。
 
+#include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSettings>
 #include <QTimer>
 
 #include <cstdio>
@@ -14,6 +18,7 @@
 #include "xpr/Manifest.h"
 #include "xpr/RpcChannel.h"
 #include "xpr/RpcDispatcher.h"
+#include "xpr/SecretCrypto.h"
 #include "xpr/TrustStore.h"
 
 using namespace xpr;
@@ -557,24 +562,124 @@ static void testRpcChannelCancelAllFailsPending()
 {
     RpcChannel ch;
     int failed = 0;
-    int lastId = 0;
     int lastCode = 0;
+    QList<int> failedIds;
     QObject::connect(&ch, &RpcChannel::callFailed, [&](int id, int code, const QString &) {
         ++failed;
-        lastId = id;
+        failedIds.append(id);
         lastCode = code;
     });
     const int a = ch.call(QStringLiteral("HostPing"), QJsonObject(), 10000);
-    Q_UNUSED(a);
     const int b = ch.call(QStringLiteral("HostPing"), QJsonObject(), 10000);
     CHECK_EQ(ch.pendingCount(), 2);
     ch.cancelAll();
     CHECK_EQ(ch.pendingCount(), 0);
     CHECK_EQ(failed, 2);
-    CHECK_EQ(lastId, b);
+    CHECK(failedIds.contains(a));
+    CHECK(failedIds.contains(b));
     CHECK_EQ(lastCode, int(errors::kInvalidState));
     ch.cancelAll();
     CHECK_EQ(failed, 2);
+}
+
+static void testConfigSchemaAndSecret()
+{
+    QJsonArray fields;
+    {
+        QJsonObject f;
+        f.insert(QStringLiteral("key"), QStringLiteral("apiKey"));
+        f.insert(QStringLiteral("type"), QStringLiteral("string"));
+        f.insert(QStringLiteral("title"), QStringLiteral("API Key"));
+        f.insert(QStringLiteral("secret"), true);
+        fields.append(f);
+    }
+    {
+        QJsonObject f;
+        f.insert(QStringLiteral("key"), QStringLiteral("mode"));
+        f.insert(QStringLiteral("type"), QStringLiteral("enum"));
+        f.insert(QStringLiteral("options"), QJsonArray{ QStringLiteral("fast"), QStringLiteral("safe") });
+        f.insert(QStringLiteral("default"), QStringLiteral("fast"));
+        fields.append(f);
+    }
+    {
+        QJsonObject f;
+        f.insert(QStringLiteral("key"), QStringLiteral("bad key!"));
+        f.insert(QStringLiteral("type"), QStringLiteral("string"));
+        fields.append(f);
+    }
+    {
+        QJsonObject f;
+        f.insert(QStringLiteral("key"), QStringLiteral("apiKey"));
+        f.insert(QStringLiteral("type"), QStringLiteral("int"));
+        fields.append(f);
+    }
+    QJsonObject config;
+    config.insert(QStringLiteral("fields"), fields);
+    QJsonObject contributes;
+    contributes.insert(QStringLiteral("configuration"), config);
+    QJsonObject root;
+    root.insert(QStringLiteral("id"), QStringLiteral("demo"));
+    root.insert(QStringLiteral("name"), QStringLiteral("演示"));
+    root.insert(QStringLiteral("version"), QStringLiteral("1.0.0"));
+    root.insert(QStringLiteral("type"), QStringLiteral("tool"));
+    root.insert(QStringLiteral("entry"), QStringLiteral("run.exe"));
+    root.insert(QStringLiteral("contributes"), contributes);
+
+    const Manifest m = parseManifestJson(root, QString());
+    CHECK_EQ(m.configFields.size(), 2);
+    CHECK_EQ(m.configFields.at(0).key, QStringLiteral("apiKey"));
+    CHECK(m.configFields.at(0).secret);
+    CHECK_EQ(m.configFields.at(1).type, QStringLiteral("enum"));
+    CHECK_EQ(m.configFields.at(1).options.size(), 2);
+    CHECK(m.configFields.at(1).hasDefault);
+    CHECK_EQ(m.configFields.at(1).defaultValue.toString(), QStringLiteral("fast"));
+
+    // DPAPI 加密往返：存储值不是明文、带 dpapi: 前缀，可解密回原文
+    QString err;
+    const QString enc = protectSecret(QStringLiteral("s3cr3t-token"), &err);
+    CHECK(err.isEmpty());
+    CHECK(isProtectedSecret(enc));
+    CHECK(!enc.contains(QStringLiteral("s3cr3t-token")));
+    CHECK_EQ(unprotectSecret(enc, &err), QStringLiteral("s3cr3t-token"));
+    CHECK(err.isEmpty());
+
+    // RpcDispatcher 配置读写：secret 字段在 QSettings 中加密保存，get 返回明文。
+    // 测试进程默认没有 organizationName，QSettings 会处于 AccessError（写不进去）；
+    // 这里临时设置独立的 org/app 作用域，测试结束恢复。
+    const QString oldOrg = QCoreApplication::organizationName();
+    const QString oldApp = QCoreApplication::applicationName();
+    const QSettings::Format oldFormat = QSettings::defaultFormat();
+    QCoreApplication::setOrganizationName(QStringLiteral("TYChat-Tests"));
+    QCoreApplication::setApplicationName(QStringLiteral("tychat-tests-cfgtest"));
+    // 测试进程不写注册表：改写到 build/tmp 下的 ini（避免依赖系统注册表/APPDATA 权限）
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    const QString cfgDir = QDir(QCoreApplication::applicationDirPath())
+                               .absoluteFilePath(QStringLiteral("../../tmp/cfgtest-settings"));
+    QDir().mkpath(cfgDir);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, cfgDir);
+    RpcDispatcher disp;
+    RpcChannel ch;
+    Manifest cm = manifestWith(QStringLiteral("cfgtest"), {});
+    cm.configFields = m.configFields;
+    QJsonObject params;
+    params.insert(QStringLiteral("key"), QStringLiteral("apiKey"));
+    params.insert(QStringLiteral("value"), QStringLiteral("my-secret"));
+    QJsonObject reply = dispatch(disp, ch, cm, QString::fromLatin1(methods::kHostConfigSet), params);
+    CHECK(reply.value(QStringLiteral("error")).isUndefined());
+    QSettings s;
+    const QString stored = s.value(QStringLiteral("plugins/cfgtest/apiKey")).toString();
+    CHECK(isProtectedSecret(stored));
+    CHECK(!stored.contains(QStringLiteral("my-secret")));
+    QJsonObject gp;
+    gp.insert(QStringLiteral("key"), QStringLiteral("apiKey"));
+    reply = dispatch(disp, ch, cm, QString::fromLatin1(methods::kHostConfigGet), gp);
+    CHECK_EQ(reply.value(QStringLiteral("result")).toObject().value(QStringLiteral("value")).toString(),
+             QStringLiteral("my-secret"));
+    s.remove(QStringLiteral("plugins/cfgtest"));
+    s.sync();
+    QSettings::setDefaultFormat(oldFormat);
+    QCoreApplication::setOrganizationName(oldOrg);
+    QCoreApplication::setApplicationName(oldApp);
 }
 
 int runM2Tests()
@@ -594,6 +699,7 @@ int runM2Tests()
     testRpcFileSendAsMessage();
     testRpcFileProxyUploadIsAsync();
     testRpcChannelCancelAllFailsPending();
+    testConfigSchemaAndSecret();
 
     std::printf("[m2] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

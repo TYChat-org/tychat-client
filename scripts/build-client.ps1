@@ -142,7 +142,7 @@ if ($isBackend) {
     $scanDirs  = @('tools')
     $fileFilter = @('backend.cpp')
     $exeName   = 'TYChat-backend.exe'
-    $libNames  = @('-lshell32', '-lole32', '-luuid')
+    $libNames  = @('-lshell32', '-lole32', '-luuid', '-lcrypt32')
     $extraFlag = @()
     $defines = @('-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG')
     $title = '服务端启动器'
@@ -151,7 +151,7 @@ if ($isBackend) {
     $scanDirs  = @('tools', 'src/core', 'src/xpr')
     $fileFilter = @("$ToolName.cpp")
     $exeName   = "tychat-$ToolName.exe"
-    $libNames  = @('-lQt6Core', '-lQt6Network')
+    $libNames  = @('-lQt6Core', '-lQt6Network', '-lcrypt32')
     $extraFlag = @()
     $defines = @(
         '-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG',
@@ -161,7 +161,7 @@ if ($isBackend) {
 } elseif ($isTest) {
     $scanDirs  = @('tests', 'src/core', 'src/ui', 'src/xpr')
     $exeName   = 'tychat-tests.exe'
-    $libNames  = @('-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network')
+    $libNames  = @('-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network', '-lcrypt32')
     $extraFlag = @()
     $defines = @(
         '-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG',
@@ -171,7 +171,7 @@ if ($isBackend) {
 } else {
     $scanDirs  = @('src')
     $exeName   = 'tychat.exe'
-    $libNames  = @('-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network')
+    $libNames  = @('-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Network', '-lcrypt32')
     $extraFlag = @('-mwindows')
     $defines = @(
         '-DUNICODE', '-D_UNICODE', '-DWIN32_LEAN_AND_MEAN', '-DQT_NO_DEBUG',

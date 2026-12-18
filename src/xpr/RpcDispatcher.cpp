@@ -12,6 +12,7 @@
 #include "plugin-api.h"
 #include "xpr/Manifest.h"
 #include "xpr/PluginLog.h"
+#include "xpr/SecretCrypto.h"
 #include "xpr/RpcChannel.h"
 #include "xpr/TrustStore.h"
 
@@ -38,6 +39,14 @@ bool isValidKey(const QString &key)
         if (!ok) return false;
     }
     return true;
+}
+
+const ConfigField *findConfigField(const Manifest &manifest, const QString &key)
+{
+    for (const ConfigField &f : manifest.configFields) {
+        if (f.key == key) return &f;
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -233,8 +242,24 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
         }
         QSettings s;
         const QString path = QStringLiteral("plugins/%1/%2").arg(pluginId, key);
+        QVariant value = s.value(path);
+        const ConfigField *field = findConfigField(manifest, key);
+        if (field && field->secret) {
+            // secret 字段：存储值应为 DPAPI 密文（旧版明文值按原样返回，保持兼容）
+            QString raw = value.toString();
+            if (isProtectedSecret(raw)) {
+                QString decErr;
+                const QString plain = unprotectSecret(raw, &decErr);
+                if (!decErr.isEmpty()) {
+                    channel->sendError(id, errors::kInvalidState,
+                                       QStringLiteral("无法解密配置项 %1：%2").arg(key, decErr));
+                    return;
+                }
+                value = plain;
+            }
+        }
         QJsonObject result;
-        result.insert(QStringLiteral("value"), QJsonValue::fromVariant(s.value(path)));
+        result.insert(QStringLiteral("value"), QJsonValue::fromVariant(value));
         channel->sendResult(id, result);
         return;
     }
@@ -247,8 +272,21 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
             return;
         }
         QSettings s;
-        s.setValue(QStringLiteral("plugins/%1/%2").arg(pluginId, key),
-                   params.value(QStringLiteral("value")).toVariant());
+        QVariant toStore = params.value(QStringLiteral("value")).toVariant();
+        const ConfigField *field = findConfigField(manifest, key);
+        if (field && field->secret) {
+            const QString plain = params.value(QStringLiteral("value")).toString();
+            QString encErr;
+            const QString enc = protectSecret(plain, &encErr);
+            if (!encErr.isEmpty() || enc.isEmpty()) {
+                channel->sendError(id, errors::kInvalidState,
+                                   QStringLiteral("无法加密保存配置项 %1：%2").arg(key, encErr));
+                return;
+            }
+            toStore = enc;
+        }
+        s.setValue(QStringLiteral("plugins/%1/%2").arg(pluginId, key), toStore);
+        s.sync(); // 立即落盘：随后的 HostConfigGet / 崩溃重启都能看到最新值
         channel->sendResult(id, QJsonObject());
         return;
     }

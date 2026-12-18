@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QJsonValue>
+
 #include <QJsonObject>
 #include <QList>
 #include <QString>
@@ -34,6 +36,19 @@ enum class StdioMode
 {
     Inherit,
     Rpc,
+};
+
+/** 插件配置字段 schema（contributes.configuration.fields[]）：宿主据此自动生成设置页 */
+struct ConfigField
+{
+    QString key;          // 也是 HostConfigGet/Set 的 key
+    QString title;        // 显示名（缺省用 key）
+    QString type;         // string | text | int | bool | enum
+    QString description;
+    bool secret = false;  // true：QSettings 中用 DPAPI 加密保存，get 时解密返回插件
+    bool hasDefault = false;
+    QJsonValue defaultValue;
+    QStringList options;  // enum 可选项
 };
 
 /** 插件往菜单槽位里加的一项。 */
@@ -128,6 +143,8 @@ struct Manifest
     QList<MenuContribution> menus;
     QList<PanelContribution> panels;
     QList<PipelineContribution> pipelines;
+    /** 配置 schema；空 = 无设置页 */
+    QList<ConfigField> configFields;
 
     // ---- 兼容层派生字段 ----
     // 由 v1 的 type 字段（server/tool/builtin）反推而来，仅供 PluginManager 门面投影，

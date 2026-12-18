@@ -6,6 +6,7 @@
 #include <QStringList>
 
 #include "xpr/HostCallbacks.h"
+#include "xpr/Manifest.h"
 #include "xpr/Pipeline.h"
 #include "xpr/PluginState.h"
 #include "xpr/TrustStore.h"
@@ -85,6 +86,9 @@ struct PluginInfo
 
     /** 清单声明的权限（信任确认框要展示给用户；声明 ≠ 授权） */
     QStringList permissions;
+
+    /** 清单的配置 schema（contributes.configuration）；空 = 无自动设置页 */
+    QList<xpr::ConfigField> configFields;
 
     QList<PluginMenuItem> menuItems;
     PluginPanel panel;

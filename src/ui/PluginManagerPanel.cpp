@@ -1,5 +1,7 @@
 #include "ui/PluginManagerPanel.h"
 
+#include "ui/PluginConfigDialog.h"
+
 #include "ui/PluginTrust.h"
 
 #include <QApplication>
@@ -102,11 +104,13 @@ void PluginManagerPanel::buildUi()
     m_restartBtn = new QPushButton(QStringLiteral("重启"), this);
     m_trustBtn = new QPushButton(QStringLiteral("授权管理…"), this);
     m_revokeBtn = new QPushButton(QStringLiteral("撤销信任"), this);
+    m_settingsBtn = new QPushButton(QStringLiteral("设置…"), this);
     runRow->addWidget(m_startBtn);
     runRow->addWidget(m_stopBtn);
     runRow->addWidget(m_restartBtn);
     runRow->addWidget(m_trustBtn);
     runRow->addWidget(m_revokeBtn);
+    runRow->addWidget(m_settingsBtn);
     runRow->addStretch();
     root->addLayout(runRow);
 
@@ -156,6 +160,7 @@ void PluginManagerPanel::buildUi()
     connect(m_restartBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestart);
     connect(m_trustBtn, &QPushButton::clicked, this, &PluginManagerPanel::onManageTrust);
     connect(m_revokeBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRevokeTrust);
+    connect(m_settingsBtn, &QPushButton::clicked, this, &PluginManagerPanel::onSettings);
     connect(m_table, &QTableWidget::itemSelectionChanged, this, &PluginManagerPanel::onSelectionChanged);
 
     updateButtons();
@@ -482,6 +487,18 @@ void PluginManagerPanel::updateButtons()
     // 授权管理/撤销信任：对非内置、未禁用的插件开放
     m_trustBtn->setEnabled(hasSel && !builtin && !disabled);
     m_revokeBtn->setEnabled(hasSel && !builtin && !disabled);
+    const PluginInfo selInfo = hasSel ? m_mgr->findById(id) : PluginInfo();
+    m_settingsBtn->setEnabled(hasSel && selInfo.valid && !selInfo.configFields.isEmpty());
+}
+
+void PluginManagerPanel::onSettings()
+{
+    const PluginInfo info = m_mgr->findById(currentPluginId());
+    if (!info.valid || info.configFields.isEmpty()) return;
+    PluginConfigDialog dlg(info.id, info.name, info.configFields, this);
+    if (dlg.exec() == QDialog::Accepted) {
+        m_hint->setText(QStringLiteral("已保存「%1」的配置").arg(info.name));
+    }
 }
 
 void PluginManagerPanel::onToggle()
