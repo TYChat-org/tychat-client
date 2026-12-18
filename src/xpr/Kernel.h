@@ -211,6 +211,9 @@ private:
     /** 对一批目录结果做对账、去重、状态写回与环检测 —— 同步/异步的唯一合并入口 */
     void applyResults(const QVector<ScanItem> &slots);
 
+    /** 依赖级联：插件 id 离开 Ready/停止后，停掉 requires.plugins 引用它的插件 */
+    void cascadeStopDependents(const QString &id);
+
     QList<Manifest> m_manifests;
     QList<Rejection> m_rejections;
     QStringList m_removedIds;

@@ -27,6 +27,32 @@
 
 namespace xpr {
 
+namespace {
+
+QString pluginStateName(PluginState s)
+{
+    switch (s) {
+    case PluginState::Discovered: return QStringLiteral("已发现");
+    case PluginState::Validated: return QStringLiteral("已校验");
+    case PluginState::Disabled: return QStringLiteral("已禁用");
+    case PluginState::Armed: return QStringLiteral("可启动");
+    case PluginState::Starting: return QStringLiteral("启动中");
+    case PluginState::Handshaking: return QStringLiteral("握手中");
+    case PluginState::Ready: return QStringLiteral("已就绪");
+    case PluginState::Legacy: return QStringLiteral("Legacy（无 RPC）");
+    case PluginState::NeedsRestart: return QStringLiteral("需要重启");
+    case PluginState::Stopping: return QStringLiteral("停止中");
+    case PluginState::Stopped: return QStringLiteral("已停止");
+    case PluginState::Crashed: return QStringLiteral("已崩溃");
+    case PluginState::Failed: return QStringLiteral("失败");
+    case PluginState::Removed: return QStringLiteral("已移除");
+    case PluginState::Rejected: return QStringLiteral("已拒绝");
+    }
+    return QStringLiteral("未知");
+}
+
+} // namespace
+
 Kernel::Kernel(QObject *parent)
     : QObject(parent)
     , m_log(new PluginLog(2000, this))
@@ -275,6 +301,28 @@ bool Kernel::start(const QString &id, QString *error)
         return false;
     }
 
+    // requires.plugins 强制：每个依赖都必须存在、有效且已 Ready；
+    // 否则拒绝启动并明确提示原因（不进入启动流程，也不会被拉起进程）
+    for (const QString &dep : m->requiresPlugins) {
+        const Manifest *dm = findByIdPtr(dep);
+        if (dm == nullptr) {
+            if (error) *error = QStringLiteral("依赖插件未安装：%1").arg(dep);
+            return false;
+        }
+        if (!dm->valid) {
+            if (error) *error = QStringLiteral("依赖插件无效：%1").arg(dep);
+            return false;
+        }
+        const PluginState ds = stateOf(dep);
+        if (ds != PluginState::Ready) {
+            if (error) {
+                *error = QStringLiteral("依赖插件未就绪：%1（当前状态：%2）；请先启动该依赖插件")
+                             .arg(dep, pluginStateName(ds));
+            }
+            return false;
+        }
+    }
+
     if (ProcessHost *existing = m_hosts.value(id)) {
         if (existing->isRunning()) {
             if (error) *error = QStringLiteral("插件已在运行（pid=%1）").arg(existing->pid());
@@ -295,6 +343,11 @@ bool Kernel::start(const QString &id, QString *error)
                     || state == PluginState::Failed || state == PluginState::Legacy) {
                     m_bus->unsubscribe(id);
                     if (m_health) m_health->reset(id);
+                    // 依赖级联：依赖 id 的插件不能继续运行（递归由被停插件的状态变化传播）
+                    if (state == PluginState::Stopped || state == PluginState::Crashed
+                        || state == PluginState::Failed) {
+                        cascadeStopDependents(id);
+                    }
                 }
                 updateState(id, state);
                 emit pluginStateChanged(id, state, detail);
@@ -362,6 +415,24 @@ void Kernel::stop(const QString &id)
     m_restartAfterStop.remove(id);
     m_bus->unsubscribe(id);
     if (ProcessHost *host = m_hosts.value(id)) host->stop();
+}
+
+void Kernel::cascadeStopDependents(const QString &id)
+{
+    QStringList dependents;
+    for (const Manifest &m : m_manifests) {
+        if (m.requiresPlugins.contains(id) && m.id != id) dependents.append(m.id);
+    }
+    for (const QString &depId : dependents) {
+        const PluginState s = stateOf(depId);
+        // 只在仍处于可运行/启动路径上时停（Stopping 说明已经在停，不重复触发）
+        if (s == PluginState::Ready || s == PluginState::Starting
+            || s == PluginState::Handshaking) {
+            m_log->append(depId,
+                          QStringLiteral("[内核] 依赖插件 %1 已停止，级联停止").arg(id), false);
+            stop(depId);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

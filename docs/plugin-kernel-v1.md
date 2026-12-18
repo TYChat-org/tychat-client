@@ -167,7 +167,7 @@ client/src/ui/
 | `runtime.entry` | process 必需 | 必须在插件目录内，`canonicalFilePath` 前缀校验（沿用现有实现） |
 | `runtime.readyTimeoutMs` | 否 | 默认 5000；RPC 模式超时未握手 → `Failed`（握手超时，不重启）；inherit 模式超时 → 标记 `legacy` |
 | `requires.hostApi` | 否 | 默认 1。整数上限比较 |
-| `requires.plugins` | 否 | 依赖的插件 id 列表；当前仅用于环检测与声明（`rejectDependencyCycles`），**启动时不强制依赖就绪**——「延迟启动」未实现 |
+| `requires.plugins` | 否 | 依赖的插件 id 列表；用于环检测（`removeDependencyCycles`）并在启动时强制：`Kernel::start` 要求每个依赖都已安装、有效且处于 `Ready`，否则拒绝启动并提示原因；依赖插件停止/崩溃/失败时级联停止依赖它的插件 |
 | `permissions` | 否 | 见第 11 节；未知权限名 → 忽略并记警告 |
 | `contributes.*` | 否 | 见第 10 节 |
 | `subscriptions` | 否 | 事件主题数组，未知名忽略 |
@@ -584,7 +584,7 @@ maxLinesPerPlugin=2000
 | 类别 | 用例 |
 |---|---|
 | 清单（迁移现有 11 项） | 空目录、合法插件、缺字段、entry 缺失、路径穿越、坏 JSON、多插件、无 ExPlugin 目录、UI 注入、面板文件缺失、变量展开 |
-| 清单（新增） | `apiVersion=0/2` 拒绝；缺失=1 且 `legacy`；`type` 旧字段映射正确；`id` 重复时后者被拒；`requires.plugins` 环检测（延迟启动未实现） |
+| 清单（新增） | `apiVersion=0/2` 拒绝；缺失=1 且 `legacy`；`type` 旧字段映射正确；`id` 重复时后者被拒；`requires.plugins` 环检测 + 启动前置依赖强制 + 停用级联 |
 | RPC | NDJSON 跨 chunk 分帧；单行 >1 MiB 断开；id 乱序回包配对；超时 `-32001`；未 Ready 调用 `-32004`；非法方法 `-32601` |
 | 进程 | 启动成功/失败；退出码回收；`Crashed` → backoff 重启；窗口内超配额 → `Failed` 熔断；强制退出序 |
 | 事件 | 订阅过滤（未订阅收不到）；单订阅者抛异常不影响其他；`Stopping` 后退订 |

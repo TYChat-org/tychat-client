@@ -740,6 +740,40 @@ static void testScanPerformanceReport()
     CHECK_EQ(async.count(), sync.count());
 }
 
+static void testRequiresPluginsEnforced()
+{
+    const QString root = makeRoot(QStringLiteral("requires-enforce"));
+
+    QJsonObject requiresA;
+    requiresA.insert(QStringLiteral("plugins"), QJsonArray{ QStringLiteral("b") });
+    QJsonObject a = baseManifest(QStringLiteral("a"));
+    a.insert(QStringLiteral("requires"), requiresA);
+    writePlugin(root, QStringLiteral("a"), a);
+    writePlugin(root, QStringLiteral("b"), baseManifest(QStringLiteral("b")));
+
+    QJsonObject requiresC;
+    requiresC.insert(QStringLiteral("plugins"), QJsonArray{ QStringLiteral("z") });
+    QJsonObject c = baseManifest(QStringLiteral("c"));
+    c.insert(QStringLiteral("requires"), requiresC);
+    writePlugin(root, QStringLiteral("c"), c);
+
+    xpr::Kernel k;
+    CHECK_EQ(k.scan(root), 3);
+
+    // b 已安装但未启动 → a 拒绝启动并提示依赖未就绪
+    QString err;
+    CHECK(!k.start(QStringLiteral("a"), &err));
+    CHECK(err.contains(QStringLiteral("b")));
+    CHECK(err.contains(QStringLiteral("未就绪")));
+    CHECK(k.stateOf(QStringLiteral("a")) != xpr::PluginState::Ready);
+
+    // z 未安装 → c 拒绝启动并提示未安装
+    err.clear();
+    CHECK(!k.start(QStringLiteral("c"), &err));
+    CHECK(err.contains(QStringLiteral("未安装")));
+    CHECK(k.stateOf(QStringLiteral("c")) != xpr::PluginState::Ready);
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -766,6 +800,7 @@ int runPluginTests()
     testScanIsReconcile();
     testRemovedPlugin();
     testDependencyCycle();
+    testRequiresPluginsEnforced();
     testExpandPathVariables();
     testAsyncScanMatchesSync();
     testAsyncScanNewBatchWins();
