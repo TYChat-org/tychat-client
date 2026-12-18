@@ -164,6 +164,10 @@ Manifest validatePluginDir(const QString &pluginDir, QString *error)
         m = validateManifest(m);
     }
 
+    // 目录内容指纹（含代码/脚本）在解析校验通过后统一计算；
+    // 只改 plugin.json 文本之外的代码也会使信任失效并要求重新确认。
+    if (m.valid) m.manifestHash = pluginContentFingerprint(pluginDir);
+
     if (error) *error = m.valid ? QString() : m.error;
     return m;
 }

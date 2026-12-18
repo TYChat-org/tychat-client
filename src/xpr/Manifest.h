@@ -84,9 +84,10 @@ struct Manifest
     QString dir; // 插件目录绝对路径
 
     /**
-     * 清单内容指纹（sha256，对 plugin.json 原始字节计算）。
-     * M1 的增量对账靠它判断「同一 id 的清单是否被改过」，
-     * 从而决定是保留运行中的实例还是标记 NeedsRestart。
+     * 插件目录内容指纹（sha256：目录内除隐藏文件与根 settings/ 外的全部文件的
+     * 相对路径 + 内容；由 validatePluginDir 计算）。
+     * 用于信任判定与增量对账：代码/脚本或清单任一变化都会使指纹变化，
+     * 从而标记 NeedsRestart 并要求用户重新确认信任。
      */
     QString manifestHash;
 
@@ -154,5 +155,8 @@ Manifest parseManifestJson(const QJsonObject &object, const QString &pluginDir);
  */
 Manifest loadManifestFile(const QString &pluginDir, const QString &jsonPath,
                           QString *error = nullptr);
+
+/** 插件目录内容指纹（清单 + 除隐藏文件与根 settings/ 外的全部文件，含代码/脚本） */
+QString pluginContentFingerprint(const QString &pluginDir);
 
 } // namespace xpr

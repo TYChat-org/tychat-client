@@ -2,12 +2,15 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+
+#include <algorithm>
 
 namespace xpr {
 
@@ -238,6 +241,42 @@ Manifest loadManifestFile(const QString &pluginDir, const QString &jsonPath, QSt
     // 注意：此处只做解析，不设 valid——校验在 ManifestValidator 里
     if (error) error->clear();
     return m;
+}
+
+QString pluginContentFingerprint(const QString &pluginDir)
+{
+    QStringList files;
+    QDirIterator it(pluginDir, QDir::Files | QDir::Hidden | QDir::NoSymLinks,
+                    QDirIterator::Subdirectories);
+    const QDir root(pluginDir);
+    while (it.hasNext()) {
+        it.next();
+        const QString rel = root.relativeFilePath(it.filePath());
+        bool skip = false;
+        const QStringList segs = rel.split(QLatin1Char('/'));
+        for (const QString &s : segs) {
+            if (s.startsWith(QLatin1Char('.'))) { skip = true; break; }
+        }
+        if (!skip && segs.value(0) == QLatin1String("settings")) skip = true;
+        if (!skip) files.append(rel);
+    }
+    std::sort(files.begin(), files.end());
+
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    for (const QString &rel : files) {
+        h.addData(rel.toUtf8());
+        h.addData("\0", 1);
+        QFile f(root.absoluteFilePath(rel));
+        if (f.open(QIODevice::ReadOnly)) {
+            char buf[65536];
+            qint64 n = 0;
+            while ((n = f.read(buf, sizeof(buf))) > 0) h.addData(buf, int(n));
+        } else {
+            h.addData("<unreadable>", 12);
+        }
+        h.addData("\0", 1);
+    }
+    return QString::fromLatin1(h.result().toHex());
 }
 
 } // namespace xpr

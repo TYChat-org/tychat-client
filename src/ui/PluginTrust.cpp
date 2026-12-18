@@ -50,8 +50,8 @@ QString formatTrustPrompt(const PluginInfo &plugin, const QString &currentHash, 
 
     if (changed) {
         html += QStringLiteral(
-            "<span style='color:#c0392b'>注意：插件的 plugin.json 与上次确认时<b>不一致</b>"
-            "（可能升级，也可能被修改）。请重新核对下面的权限。</span><br/><br/>");
+            "<span style='color:#c0392b'>注意：插件文件（plugin.json、脚本/可执行文件等）与上次确认时<b>不一致</b>"
+            "（可能升级，也可能被修改）。请重新核对下面的权限；默认不勾选任何权限。</span><br/><br/>");
     }
 
     if (plugin.permissions.isEmpty()) {
@@ -72,20 +72,26 @@ QString formatTrustPrompt(const PluginInfo &plugin, const QString &currentHash, 
 
     // 哈希只显示前 16 位：够人眼核对，又不至于把整段塞满
     const QString shortHash = currentHash.left(16);
-    html += QStringLiteral("<br/><span style='color:#666'>清单指纹：<code>%1</code>%2</span>")
+    html += QStringLiteral("<br/><span style='color:#666'>内容指纹：<code>%1</code>%2</span>")
                 .arg(shortHash.toHtmlEscaped(),
                      changed ? QString() : QStringLiteral("（确认后记住）"));
 
     html += QStringLiteral(
-        "<br/><span style='color:#888'>点「信任并启动」只授予下方勾选的权限；"
-        "插件清单一旦变化，需要重新确认。</span>");
+        "<br/><span style='color:#888'>只授予下方勾选的权限；"
+        "插件文件（含代码/脚本）一旦变化，需要重新确认。</span>");
 
     return html;
 }
 
+bool defaultGrantChecked(const QString &permission, bool changed, const QStringList *preselected)
+{
+    if (preselected) return preselected->contains(permission);
+    return !changed && permission != QLatin1String("ChatSendAsUser");
+}
+
 bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString &currentHash,
                         bool changed, QStringList *selectedPermissions,
-                        const QStringList *preselected)
+                        const QStringList *preselected, const QString &acceptText)
 {
     QDialog dlg(parent);
     dlg.setWindowTitle(changed ? QStringLiteral("插件已变更，请重新确认")
@@ -108,11 +114,7 @@ bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString
             auto *cb = new QCheckBox(label == p ? p
                                                 : QStringLiteral("%1  (%2)").arg(label, p),
                                      group);
-            // 默认策略：ChatSendAsUser（以用户身份发消息）默认不勾选，需用户显式勾选；
-            // 若传入了已有授权列表（修改授权），则按已有授权预勾选
-            const bool checked =
-                preselected ? preselected->contains(p) : (p != QLatin1String("ChatSendAsUser"));
-            cb->setChecked(checked);
+            cb->setChecked(defaultGrantChecked(p, changed, preselected));
             form->addWidget(cb);
             boxes.append(cb);
         }
@@ -132,7 +134,7 @@ bool confirmPluginTrust(QWidget *parent, const PluginInfo &plugin, const QString
     auto *buttons = new QHBoxLayout();
     buttons->addStretch();
     auto *cancel = new QPushButton(QStringLiteral("取消"), &dlg);
-    auto *accept = new QPushButton(QStringLiteral("信任并启动"), &dlg);
+    auto *accept = new QPushButton(acceptText.isEmpty() ? QStringLiteral("信任并启动") : acceptText, &dlg);
     accept->setDefault(true);
     buttons->addWidget(cancel);
     buttons->addWidget(accept);

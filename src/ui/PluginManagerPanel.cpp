@@ -359,7 +359,8 @@ void PluginManagerPanel::onManageTrust()
     const xpr::TrustInfo trust = m_mgr->trustInfo(info.id);
     const QStringList *pre = trust.trusted() ? &trust.grants : nullptr;
     QStringList selected;
-    if (!confirmPluginTrust(this, info, trust.currentHash, trust.changed(), &selected, pre)) {
+    if (!confirmPluginTrust(this, info, trust.currentHash, trust.changed(), &selected, pre,
+                            QStringLiteral("保存授权"))) {
         m_hint->setText(QStringLiteral("已取消修改授权"));
         return;
     }

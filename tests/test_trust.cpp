@@ -277,6 +277,67 @@ static void testTrustWithGrants()
     CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatSendAsUser")));
 }
 
+static void testGrantDefaults()
+{
+    CHECK(!defaultGrantChecked(QStringLiteral("ChatSendAsUser"), false, nullptr));
+    CHECK(defaultGrantChecked(QStringLiteral("ChatRead"), false, nullptr));
+    CHECK(!defaultGrantChecked(QStringLiteral("ChatRead"), true, nullptr));
+    CHECK(!defaultGrantChecked(QStringLiteral("ChatSendAsUser"), true, nullptr));
+    const QStringList prev{ QStringLiteral("Notify") };
+    CHECK(defaultGrantChecked(QStringLiteral("Notify"), true, &prev));
+    CHECK(!defaultGrantChecked(QStringLiteral("ChatRead"), true, &prev));
+}
+
+static void testCodeChangeInvalidatesTrust()
+{
+    const QString root = makePluginRoot(QStringLiteral("codechange"));
+    QJsonObject m = baseManifest();
+    m.insert(QStringLiteral("permissions"), QJsonArray{ QStringLiteral("ChatRead") });
+    writeManifest(root, m);
+
+    xpr::Kernel kernel;
+    xpr::MemoryTrustStore store;
+    kernel.setTrustStore(&store);
+    CHECK_EQ(kernel.scan(root), 1);
+
+    kernel.trustWithGrants(QStringLiteral("demo"), { QStringLiteral("ChatRead") });
+    const QString h1 = kernel.trustInfo(QStringLiteral("demo")).currentHash;
+    CHECK(kernel.trustInfo(QStringLiteral("demo")).trusted());
+    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatRead")));
+
+    // 只改代码文件（plugin.json 不变）→ 内容指纹变、信任失效
+    {
+        QFile f(root + QStringLiteral("/ExPlugin/demo/run.exe"));
+        CHECK(f.open(QIODevice::WriteOnly));
+        f.write("changed-code");
+        f.close();
+    }
+    CHECK_EQ(kernel.scan(root), 1);
+    const xpr::TrustInfo afterCode = kernel.trustInfo(QStringLiteral("demo"));
+    CHECK(afterCode.currentHash != h1);
+    CHECK(afterCode.changed());
+    CHECK(!afterCode.trusted());
+    CHECK(!kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatRead")));
+    CHECK_EQ(kernel.stateOf(QStringLiteral("demo")), xpr::PluginState::NeedsRestart);
+
+    // 重新确认后，运行期数据（settings/）与隐藏文件变化不影响指纹
+    kernel.trustWithGrants(QStringLiteral("demo"), { QStringLiteral("ChatRead") });
+    QDir().mkpath(root + QStringLiteral("/ExPlugin/demo/settings"));
+    {
+        QFile s(root + QStringLiteral("/ExPlugin/demo/settings/hub.log"));
+        CHECK(s.open(QIODevice::WriteOnly));
+        s.write("runtime log");
+        s.close();
+        QFile h(root + QStringLiteral("/ExPlugin/demo/.cache"));
+        CHECK(h.open(QIODevice::WriteOnly));
+        h.write("hidden");
+        h.close();
+    }
+    CHECK_EQ(kernel.scan(root), 1);
+    CHECK(kernel.trustInfo(QStringLiteral("demo")).trusted());
+    CHECK(kernel.isAuthorized(QStringLiteral("demo"), QStringLiteral("ChatRead")));
+}
+
 int runM45Tests()
 {
     testTrustInfoStates();
@@ -286,6 +347,8 @@ int runM45Tests()
     testTrustWithGrants();
     testTrustPromptText();
     testPermissionLabels();
+    testGrantDefaults();
+    testCodeChangeInvalidatesTrust();
 
     std::printf("[m4.5] 通过 %d 项，失败 %d 项\n", g_pass, g_fail);
     return g_fail;

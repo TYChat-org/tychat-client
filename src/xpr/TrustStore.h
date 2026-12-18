@@ -10,7 +10,7 @@ namespace xpr {
  * 用户对某个插件的授权记录。
  *
  * 关键原则：**清单只负责声明，不负责授予。**
- * hash   = 用户确认时的清单指纹
+ * hash   = 用户确认时的插件内容指纹（清单 + 除隐藏文件与根 settings/ 外的全部文件，含代码/脚本）
  * grants = 用户确认时勾选（或全选）的权限
  *
  * 两者只要有一个对不上，插件就拿不到权限：
@@ -37,14 +37,14 @@ struct TrustRecord
 /**
  * 信任状态（供 UI 与诊断使用）。
  *
- * 信任的对象是**清单内容**而不是插件名：记下用户确认时的清单哈希，
- * 之后只要 plugin.json 改了一个字节（升级、改权限、被篡改），
+ * 信任的对象是**插件目录内容**而不是插件名：记下用户确认时的内容指纹，
+ * 之后只要清单或任一被指纹覆盖的文件（含代码/脚本）改了一个字节（升级、被篡改），
  * storedHash 与 currentHash 就对不上，需要重新确认。
  */
 struct TrustInfo
 {
-    QString storedHash;  // 用户上次确认时的清单哈希；空 = 从未信任
-    QString currentHash; // 当前磁盘上清单的哈希
+    QString storedHash;  // 用户上次确认时的内容指纹；空 = 从未信任
+    QString currentHash; // 当前磁盘上插件目录内容指纹
     QStringList grants;  // 已授予的权限
 
     bool trusted() const { return !storedHash.isEmpty() && storedHash == currentHash; }
@@ -52,7 +52,7 @@ struct TrustInfo
     /** 是否需要弹确认框 */
     bool needsConfirm() const { return !trusted(); }
 
-    /** 之前信任过，但清单变了（升级或被改） */
+    /** 之前信任过，但插件内容变了（升级或被改） */
     bool changed() const { return !storedHash.isEmpty() && storedHash != currentHash; }
 };
 
