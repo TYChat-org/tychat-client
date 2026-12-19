@@ -23,6 +23,7 @@ QString permissionLabel(const QString &permission)
     if (key == QLatin1String("ChatRead")) return QStringLiteral("读取会话列表与历史消息");
     if (key == QLatin1String("ChatSendAsUser")) return QStringLiteral("以你的身份发送消息");
     if (key == QLatin1String("Notify")) return QStringLiteral("弹出桌面通知");
+    if (key == QLatin1String("CapabilityCall")) return QStringLiteral("调用其他插件提供的能力");
     if (key == QLatin1String("FileTransfer")) return QStringLiteral("传输文件（上传 / 下载 / 发送文件）");
     if (key == QLatin1String("ProcessSpawn")) return QStringLiteral("启动子进程");
     if (key == QLatin1String("Clipboard")) return QStringLiteral("读写剪贴板");

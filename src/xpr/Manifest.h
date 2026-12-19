@@ -70,6 +70,13 @@ struct CommandInfo
     QString pluginId;
 };
 
+/** 生效的能力提供者（Kernel::capabilityProviders()）：name 全局唯一（扫描顺序先者生效） */
+struct CapabilityInfo
+{
+    QString name;
+    QString pluginId;
+};
+
 /** 插件往菜单槽位里加的一项。 */
 struct MenuContribution
 {
@@ -157,6 +164,10 @@ struct Manifest
      */
     QString statusFile;
     QStringList capabilities;
+    /** 清单里**显式声明**的能力（顶层 capabilities + contributes.capabilities）；
+     *  legacy type 自动派生的能力（ServiceServer/tool/builtin）只进 capabilities，
+     *  不进这里 —— 插件间能力调用只认显式声明。 */
+    QStringList declaredCapabilities;
     QStringList permissions;
     QStringList subscriptions;
     QList<MenuContribution> menus;

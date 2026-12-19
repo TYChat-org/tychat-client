@@ -25,6 +25,7 @@ namespace xpr {
 
 class EventBus;
 class ProcessHost;
+class RpcChannel;
 class PluginLog;
 class RpcDispatcher;
 class HealthMonitor;
@@ -165,6 +166,14 @@ public:
                        const QString &conversationId,
                        std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
 
+    // ---- 插件间能力调用（capabilities + HostCapability*）----
+
+    /**
+     * 生效的能力提供者表：清单 `capabilities` 声明即注册；同名能力按扫描顺序先者生效
+     * （后到者冲突忽略）。结果按清单顺序。
+     */
+    QList<CapabilityInfo> capabilityProviders() const;
+
     // ---- 消息管道（M4）----
 
     /**
@@ -243,6 +252,10 @@ private:
 
     /** 对一批目录结果做对账、去重、状态写回与环检测 —— 同步/异步的唯一合并入口 */
     void applyResults(const QVector<ScanItem> &slots);
+
+    /** 处理插件发来的 HostCapabilityList / HostCapabilityCall 请求 */
+    void handleCapabilityRpc(const QString &pluginId, const QString &method, const QJsonValue &id,
+                             const QJsonObject &params, RpcChannel *channel);
 
     /** 依赖级联：插件 id 离开 Ready/停止后，停掉 requires.plugins 引用它的插件 */
     void cascadeStopDependents(const QString &id);

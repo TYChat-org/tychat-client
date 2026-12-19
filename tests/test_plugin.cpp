@@ -836,6 +836,50 @@ static void testCommands()
     CHECK_EQ(after.count(QStringLiteral("ping")), 1);
 }
 
+static void testCapabilityProviders()
+{
+    const QString root = makeRoot(QStringLiteral("capabilities"));
+
+    QJsonObject a = baseManifest(QStringLiteral("capa"));
+    a.insert(QStringLiteral("capabilities"),
+             QJsonArray{ QStringLiteral("greet"), QStringLiteral("dup") });
+    writePlugin(root, QStringLiteral("capa"), a);
+
+    QJsonObject b = baseManifest(QStringLiteral("capb"));
+    b.insert(QStringLiteral("capabilities"),
+             QJsonArray{ QStringLiteral("dup"), QStringLiteral("other") });
+    writePlugin(root, QStringLiteral("capb"), b);
+
+    // 后扫描到的 capc 也声明 greet → 能力名冲突：被忽略（先者生效）
+    QJsonObject c = baseManifest(QStringLiteral("capc"));
+    c.insert(QStringLiteral("permissions"), QJsonArray{ QStringLiteral("CapabilityCall") });
+    c.insert(QStringLiteral("capabilities"), QJsonArray{ QStringLiteral("greet") });
+    writePlugin(root, QStringLiteral("capc"), c);
+
+    xpr::Kernel k;
+    xpr::MemoryTrustStore store;
+    k.setTrustStore(&store);
+    CHECK_EQ(k.scan(root), 3);
+
+    const QList<xpr::CapabilityInfo> provs = k.capabilityProviders();
+    auto providerOf = [&provs](const QString &name) {
+        QString out;
+        for (const xpr::CapabilityInfo &ci : provs) {
+            if (ci.name == name) out = ci.pluginId;
+        }
+        return out;
+    };
+    CHECK(providerOf(QStringLiteral("greet")) == QStringLiteral("capa"));
+    CHECK(providerOf(QStringLiteral("dup")) == QStringLiteral("capa"));
+    CHECK(providerOf(QStringLiteral("other")) == QStringLiteral("capb"));
+    CHECK_EQ(provs.size(), 3); // greet / dup / other；capc 的 greet 冲突被忽略
+
+    // 调用方权限：未信任时 CapabilityCall 未授权；信任并授予后为 true
+    CHECK(!k.isAuthorized(QStringLiteral("capc"), QStringLiteral("CapabilityCall")));
+    k.trustWithGrants(QStringLiteral("capc"), { QStringLiteral("CapabilityCall") });
+    CHECK(k.isAuthorized(QStringLiteral("capc"), QStringLiteral("CapabilityCall")));
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -864,6 +908,7 @@ int runPluginTests()
     testDependencyCycle();
     testRequiresPluginsEnforced();
     testCommands();
+    testCapabilityProviders();
     testExpandPathVariables();
     testAsyncScanMatchesSync();
     testAsyncScanNewBatchWins();

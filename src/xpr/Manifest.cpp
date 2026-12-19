@@ -228,7 +228,10 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
 
     // ---- 声明 ----
     for (const QJsonValue &c : o.value(QStringLiteral("capabilities")).toArray()) {
-        if (c.isString()) m.capabilities.append(c.toString());
+        if (c.isString()) {
+            m.capabilities.append(c.toString());
+            m.declaredCapabilities.append(c.toString());
+        }
     }
     for (const QJsonValue &p : o.value(QStringLiteral("permissions")).toArray()) {
         if (p.isString()) m.permissions.append(p.toString());
@@ -241,7 +244,10 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
     const QJsonObject contributes = contributesVal.toObject();
     if (!contributes.isEmpty()) {
         for (const QJsonValue &c : contributes.value(QStringLiteral("capabilities")).toArray()) {
-            if (c.isString()) m.capabilities.append(c.toString());
+            if (c.isString()) {
+                m.capabilities.append(c.toString());
+                m.declaredCapabilities.append(c.toString());
+            }
         }
         parseMenus(contributes.value(QStringLiteral("menus")).toArray(), m.id, &m.menus);
         m.configFields = parseConfigFields(contributes.value(QStringLiteral("configuration")).toObject());

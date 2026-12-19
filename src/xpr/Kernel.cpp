@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
+#include <QPointer>
 #include <QJsonArray>
 #include <QPair>
 #include <QSet>
@@ -51,8 +52,11 @@ QString pluginStateName(PluginState s)
     return QStringLiteral("未知");
 }
 
-/** 宿主→插件的 UI 请求（HostUiAction / HostPanelPull）超时 */
+/** 宿主→插件的 UI 请求（HostUiAction / HostPanelPull / HostCommandInvoke）超时 */
 constexpr int kUiRequestTimeoutMs = 5000;
+
+/** 插件间能力调用（HostCapabilityCall → HostCapabilityInvoke）超时 */
+constexpr int kCapabilityTimeoutMs = 5000;
 
 } // namespace
 
@@ -385,6 +389,12 @@ bool Kernel::start(const QString &id, QString *error)
             [this, id](const QString &method, const QJsonValue &reqId, const QJsonObject &params) {
                 ProcessHost *h = m_hosts.value(id);
                 if (!h || !h->channel()) return;
+                // 插件间能力调用由 Kernel 直接处理（需要能力表与信任判定）
+                if (method == QLatin1String(methods::kHostCapabilityList)
+                    || method == QLatin1String(methods::kHostCapabilityCall)) {
+                    handleCapabilityRpc(id, method, reqId, params, h->channel());
+                    return;
+                }
                 m_dispatcher->handle(id, method, reqId, params, h->channel(), findById(id));
             });
     connect(host, &ProcessHost::rpcCallFinished, this,
@@ -605,6 +615,105 @@ bool Kernel::invokeCommand(const QString &pluginId, const QString &command, cons
         if (done) done(ok, result);
     });
     return true;
+}
+
+QList<CapabilityInfo> Kernel::capabilityProviders() const
+{
+    QList<CapabilityInfo> out;
+    QSet<QString> seen;
+    for (const Manifest &m : m_manifests) {
+        if (!m.valid) continue;
+        // 只认显式声明（顶层 capabilities / contributes.capabilities）；
+        // legacy type 自动派生的 ServiceServer/tool/builtin 不是可调用能力
+        for (const QString &cap : m.declaredCapabilities) {
+            if (cap.isEmpty() || seen.contains(cap)) continue; // 同名能力：先扫描到者生效（冲突忽略后到者）
+            seen.insert(cap);
+            out.append(CapabilityInfo{ cap, m.id });
+        }
+    }
+    return out;
+}
+
+void Kernel::handleCapabilityRpc(const QString &pluginId, const QString &method,
+                                 const QJsonValue &id, const QJsonObject &params, RpcChannel *channel)
+{
+    if (!channel) return;
+
+    if (method == QLatin1String(methods::kHostCapabilityList)) {
+        QJsonArray arr;
+        for (const CapabilityInfo &c : capabilityProviders()) {
+            QJsonObject o;
+            o.insert(QStringLiteral("name"), c.name);
+            o.insert(QStringLiteral("pluginId"), c.pluginId);
+            o.insert(QStringLiteral("ready"), stateOf(c.pluginId) == PluginState::Ready);
+            arr.append(o);
+        }
+        QJsonObject result;
+        result.insert(QStringLiteral("capabilities"), arr);
+        channel->sendResult(id, result);
+        return;
+    }
+
+    // HostCapabilityCall：调用方必须已被信任且授予 CapabilityCall 权限
+    if (!isAuthorized(pluginId, permissions::kCapabilityCall)) {
+        QJsonObject data;
+        data.insert(QStringLiteral("required"), QString::fromLatin1(permissions::kCapabilityCall));
+        channel->sendError(id, errors::kPermissionDenied,
+                           QStringLiteral("未被授予权限：CapabilityCall"), data);
+        return;
+    }
+
+    const QString capability = params.value(QStringLiteral("capability")).toString();
+    if (capability.isEmpty()) {
+        channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 capability"));
+        return;
+    }
+
+    QString providerId;
+    const QList<CapabilityInfo> all = capabilityProviders();
+    for (const CapabilityInfo &c : all) {
+        if (c.name == capability) {
+            providerId = c.pluginId;
+            break;
+        }
+    }
+    if (providerId.isEmpty()) {
+        channel->sendError(id, errors::kNotFound,
+                           QStringLiteral("能力不存在：%1").arg(capability));
+        return;
+    }
+    if (providerId == pluginId) {
+        // 重入保护：禁止插件调用自己的能力（避免直接自递归）
+        channel->sendError(id, errors::kInvalidState,
+                           QStringLiteral("不能调用自己提供的能力：%1").arg(capability));
+        return;
+    }
+    ProcessHost *host = m_hosts.value(providerId);
+    if (!host || host->state() != PluginState::Ready || !host->channel()) {
+        channel->sendError(id, errors::kNotFound,
+                           QStringLiteral("能力暂不可用（提供者未就绪）：%1（%2）")
+                               .arg(capability, providerId));
+        return;
+    }
+
+    QJsonObject p;
+    p.insert(QStringLiteral("capability"), capability);
+    p.insert(QStringLiteral("params"), params.value(QStringLiteral("params")));
+    p.insert(QStringLiteral("caller"), pluginId);
+
+    const int callId = host->channel()->call(QString::fromLatin1(methods::kHostCapabilityInvoke), p,
+                                             kCapabilityTimeoutMs);
+    const QPointer<RpcChannel> callerCh(channel);
+    m_pipelineService->track(providerId, callId,
+                             [callerCh, id](bool ok, const QJsonObject &result) {
+        if (!callerCh) return;
+        if (ok) {
+            callerCh->sendResult(id, result);
+        } else {
+            callerCh->sendError(id, errors::kTimeout,
+                                QStringLiteral("能力调用失败：提供者超时或出错"));
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
