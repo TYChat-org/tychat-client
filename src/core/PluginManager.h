@@ -188,6 +188,14 @@ public:
     bool pullPanel(const QString &pluginId, const QString &panelId,
                    std::function<void(bool, const QJsonObject &)> done = nullptr);
 
+    /** 当前可用斜杠命令（已授权、去重、按 name 排序） */
+    QList<xpr::CommandInfo> commands() const;
+
+    /** 调插件执行斜杠命令（HostCommandInvoke）；未注册/未授权/未就绪返回 false（不回调） */
+    bool invokeCommand(const QString &pluginId, const QString &command, const QString &args,
+                       const QString &conversationId,
+                       std::function<void(bool, const QJsonObject &)> done = nullptr);
+
     /**
      * 执行一段消息管道（M4）。
      * @param budgetMs 总预算；到期按 pass 放行

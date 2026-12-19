@@ -218,6 +218,18 @@ bool PluginManager::pullPanel(const QString &pluginId, const QString &panelId,
     return m_kernel->pullPanel(pluginId, panelId, std::move(done));
 }
 
+QList<xpr::CommandInfo> PluginManager::commands() const
+{
+    return m_kernel->commands();
+}
+
+bool PluginManager::invokeCommand(const QString &pluginId, const QString &command,
+                                  const QString &args, const QString &conversationId,
+                                  std::function<void(bool, const QJsonObject &)> done)
+{
+    return m_kernel->invokeCommand(pluginId, command, args, conversationId, std::move(done));
+}
+
 void PluginManager::runPipeline(xpr::Pipeline::Stage stage, const QJsonObject &message,
                                 int budgetMs, std::function<void(const QJsonObject &)> done)
 {

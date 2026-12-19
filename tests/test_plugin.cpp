@@ -774,6 +774,68 @@ static void testRequiresPluginsEnforced()
     CHECK(k.stateOf(QStringLiteral("c")) != xpr::PluginState::Ready);
 }
 
+static void testCommands()
+{
+    const QString root = makeRoot(QStringLiteral("commands"));
+
+    QJsonObject c1;
+    c1.insert(QStringLiteral("name"), QStringLiteral("ping"));
+    c1.insert(QStringLiteral("description"), QStringLiteral("判断存活"));
+    c1.insert(QStringLiteral("argsHint"), QStringLiteral("[text]"));
+    QJsonObject c2;
+    c2.insert(QStringLiteral("name"), QStringLiteral("secret"));
+    c2.insert(QStringLiteral("permission"), QStringLiteral("Notify"));
+    QJsonObject c3;
+    c3.insert(QStringLiteral("name"), QStringLiteral("Bad Name")); // 非法名：跳过
+    QJsonObject c4;
+    c4.insert(QStringLiteral("name"), QStringLiteral("ping")); // 同插件重复：跳过
+    QJsonObject contributes;
+    contributes.insert(QStringLiteral("commands"), QJsonArray{ c1, c2, c3, c4 });
+    QJsonObject a = baseManifest(QStringLiteral("cmda"));
+    a.insert(QStringLiteral("permissions"), QJsonArray{ QStringLiteral("Notify") });
+    a.insert(QStringLiteral("contributes"), contributes);
+    writePlugin(root, QStringLiteral("cmda"), a);
+
+    QJsonObject c5;
+    c5.insert(QStringLiteral("name"), QStringLiteral("ping"));
+    QJsonObject contributes2;
+    contributes2.insert(QStringLiteral("commands"), QJsonArray{ c5 });
+    QJsonObject b = baseManifest(QStringLiteral("cmdb"));
+    b.insert(QStringLiteral("contributes"), contributes2);
+    writePlugin(root, QStringLiteral("cmdb"), b);
+
+    xpr::Kernel k;
+    xpr::MemoryTrustStore store;
+    k.setTrustStore(&store);
+    CHECK_EQ(k.scan(root), 2);
+
+    auto names = [&k]() {
+        QStringList n;
+        for (const xpr::CommandInfo &c : k.commands()) n.append(c.name);
+        return n;
+    };
+
+    // 授权前：secret（需 Notify）不出现；ping 出现一次（cmda 先于 cmdb 扫描，重名先者生效）
+    QStringList before = names();
+    CHECK(before.contains(QStringLiteral("ping")));
+    CHECK(!before.contains(QStringLiteral("secret")));
+    CHECK(!before.contains(QStringLiteral("bad name")));
+    CHECK_EQ(before.count(QStringLiteral("ping")), 1);
+    for (const xpr::CommandInfo &c : k.commands()) {
+        if (c.name == QStringLiteral("ping")) CHECK_EQ(c.pluginId, QStringLiteral("cmda"));
+    }
+    // 插件未启动：invokeCommand 返回 false（不回调），不会发请求
+    CHECK(!k.invokeCommand(QStringLiteral("cmda"), QStringLiteral("ping"), QString(), QString()));
+    // 未授权命令即使插件就绪也拒绝（未注册/命令名不存在 → false）
+    CHECK(!k.invokeCommand(QStringLiteral("cmda"), QStringLiteral("secret"), QString(), QString()));
+
+    // 授予 Notify 后：secret 出现在列表
+    k.trustWithGrants(QStringLiteral("cmda"), { QStringLiteral("Notify") });
+    QStringList after = names();
+    CHECK(after.contains(QStringLiteral("secret")));
+    CHECK_EQ(after.count(QStringLiteral("ping")), 1);
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -801,6 +863,7 @@ int runPluginTests()
     testRemovedPlugin();
     testDependencyCycle();
     testRequiresPluginsEnforced();
+    testCommands();
     testExpandPathVariables();
     testAsyncScanMatchesSync();
     testAsyncScanNewBatchWins();

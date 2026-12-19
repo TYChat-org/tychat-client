@@ -51,6 +51,25 @@ struct ConfigField
     QStringList options;  // enum 可选项
 };
 
+/** 插件声明的斜杠命令（contributes.commands[]） */
+struct CommandContribution
+{
+    QString name;         // 不含 /；[a-z][a-z0-9_-]{0,31}
+    QString description;  // 展示用（≤120）
+    QString argsHint;     // 展示用（≤40）
+    QString permission;   // 可选：调用该命令需要的权限（必须已被信任授予）
+};
+
+/** 可用命令的投影（Kernel::commands()）：name 全局唯一（扫描顺序先者生效） */
+struct CommandInfo
+{
+    QString name;
+    QString description;
+    QString argsHint;
+    QString permission;
+    QString pluginId;
+};
+
 /** 插件往菜单槽位里加的一项。 */
 struct MenuContribution
 {
@@ -145,6 +164,8 @@ struct Manifest
     QList<PipelineContribution> pipelines;
     /** 配置 schema；空 = 无设置页 */
     QList<ConfigField> configFields;
+    /** 斜杠命令声明（contributes.commands） */
+    QList<CommandContribution> commands;
 
     // ---- 兼容层派生字段 ----
     // 由 v1 的 type 字段（server/tool/builtin）反推而来，仅供 PluginManager 门面投影，

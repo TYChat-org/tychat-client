@@ -76,6 +76,12 @@ private:
     void setupPluginPanels();
     /** 右侧当前可见的插件面板若尚未拉取（HostPanelPull），则发一次请求 */
     void pullVisiblePluginPanel();
+    /** 斜杠命令补全：按输入框内容刷新/显示/隐藏弹层 */
+    void updateCommandPopup();
+    /** 用弹层当前选中项补全输入框为 "/name " */
+    void completeCommandFromPopup();
+    /** 把 text 当普通消息发送（Outbound 管道 → 发送 → 本地回显） */
+    void sendTextNow(const QString &text);
     void updateTrayUnread();
     void notifyNewMessage(const QString &channel, const tychat::Message &msg);
     void refreshConversationList();
@@ -112,6 +118,8 @@ private:
     MessageModel *m_chatModel = nullptr;
     MessageBubbleDelegate *m_bubbleDelegate = nullptr;
     QPlainTextEdit *m_input = nullptr;
+    /** 斜杠命令补全弹层（无焦点，位于输入框上方） */
+    QListWidget *m_commandPopup = nullptr;
 
     /** 有一条消息正等在 outbound 插件管道里（防止重复回车重复发送） */
     bool m_pipelineSendPending = false;

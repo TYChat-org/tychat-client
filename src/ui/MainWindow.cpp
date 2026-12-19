@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QDesktopServices>
+#include <QTextCursor>
 #include <QDir>
 #include <QMenuBar>
 #include <QTabWidget>
@@ -551,6 +552,15 @@ void MainWindow::buildUi()
     m_input->setPlaceholderText(QStringLiteral("输入消息，Enter 发送，Shift+Enter 换行"));
     m_input->setMaximumHeight(88);
     m_input->installEventFilter(this);
+
+    // 斜杠命令补全弹层（无焦点，不打断输入框按键）
+    m_commandPopup = new QListWidget(this);
+    m_commandPopup->setFocusPolicy(Qt::NoFocus);
+    m_commandPopup->setMaximumHeight(200);
+    m_commandPopup->hide();
+    connect(m_input, &QPlainTextEdit::textChanged, this, [this] { updateCommandPopup(); });
+    connect(m_commandPopup, &QListWidget::itemClicked, this,
+            [this](QListWidgetItem *) { completeCommandFromPopup(); });
     m_sendBtn = new QPushButton(QStringLiteral("发送"), centerPanel);
     m_sendBtn->setMinimumWidth(80);
     inputRow->addWidget(m_attachBtn, 0, Qt::AlignBottom);
@@ -1357,6 +1367,36 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched == m_input && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
+        // 斜杠命令补全弹层打开时：上下选择、Tab 补全、命令名未输完时回车也补全、Esc 关闭
+        if (m_commandPopup && m_commandPopup->isVisible()) {
+            switch (ke->key()) {
+            case Qt::Key_Down:
+            case Qt::Key_Up: {
+                const int n = m_commandPopup->count();
+                if (n > 0) {
+                    const int step = (ke->key() == Qt::Key_Down) ? 1 : -1;
+                    m_commandPopup->setCurrentRow((m_commandPopup->currentRow() + step + n) % n);
+                }
+                return true;
+            }
+            case Qt::Key_Tab:
+                completeCommandFromPopup();
+                return true;
+            case Qt::Key_Escape:
+                m_commandPopup->hide();
+                return true;
+            case Qt::Key_Return:
+            case Qt::Key_Enter:
+                if (!(ke->modifiers() & Qt::ShiftModifier)
+                    && m_input->toPlainText().indexOf(QLatin1Char(' ')) < 0) {
+                    completeCommandFromPopup(); // 还在输命令名：先用当前选中项补全
+                    return true;
+                }
+                break;
+            default:
+                break;
+            }
+        }
         if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) &&
             !(ke->modifiers() & Qt::ShiftModifier)) {
             sendCurrent();
@@ -1494,6 +1534,45 @@ void MainWindow::sendCurrent()
     const QString text = m_input->toPlainText().trimmed();
     if (text.isEmpty()) return;
 
+    // 斜杠命令：`/name args` 命中已注册命令 → 交插件处理；未命中则继续按普通消息发送（兼容旧管道拦截）
+    if (text.startsWith(QLatin1Char('/')) && m_plugins) {
+        const int sp = text.indexOf(QLatin1Char(' '));
+        const QString name = (sp < 0 ? text.mid(1) : text.mid(1, sp - 1)).toLower();
+        const QString args = sp < 0 ? QString() : text.mid(sp + 1).trimmed();
+        for (const xpr::CommandInfo &c : m_plugins->commands()) {
+            if (c.name.toLower() != name) continue;
+            if (m_commandPopup) m_commandPopup->hide();
+            setStatusText(QStringLiteral("正在执行命令 /%1 …").arg(c.name));
+            const bool sent = m_plugins->invokeCommand(
+                c.pluginId, c.name, args, m_currentConv,
+                [this, raw = text](bool ok, const QJsonObject &result) {
+                    if (!ok) {
+                        setStatusText(QStringLiteral("命令执行失败：插件未就绪或超时"));
+                        return;
+                    }
+                    const QString out = result.value(QStringLiteral("text")).toString();
+                    if (!out.isEmpty()) {
+                        sendTextNow(out); // 插件返回文本：当普通消息发送（仍走 Outbound 管道）
+                        return;
+                    }
+                    if (result.value(QStringLiteral("handled")).toBool(false)) {
+                        m_input->clear();
+                        setStatusText(QStringLiteral("命令已执行"));
+                        return;
+                    }
+                    // {} / {handled:false}：插件未处理，按普通消息发送原文本
+                    sendTextNow(raw);
+                });
+            if (!sent) setStatusText(QStringLiteral("命令执行失败：插件未就绪"));
+            return;
+        }
+    }
+
+    sendTextNow(text);
+}
+
+void MainWindow::sendTextNow(const QString &text)
+{
     // 上一条还在插件管道里：明确提示（不再静默吞掉回车），避免乱序/重复发送
     if (m_plugins && m_pipelineSendPending) {
         setStatusText(QStringLiteral("上一条消息仍在插件处理中，请稍候…"));
@@ -1553,6 +1632,59 @@ void MainWindow::sendCurrent()
 
                                deliver(finalText);
                            });
+}
+
+void MainWindow::updateCommandPopup()
+{
+    if (!m_commandPopup || !m_input) return;
+    const QString t = m_input->toPlainText();
+    if (!t.startsWith(QLatin1Char('/')) || !m_plugins) {
+        m_commandPopup->hide();
+        return;
+    }
+    const QString rest = t.mid(1);
+    if (rest.contains(QLatin1Char(' ')) || rest.contains(QLatin1Char('\n'))) {
+        m_commandPopup->hide();
+        return;
+    }
+    const QString filter = rest.trimmed().toLower();
+
+    m_commandPopup->clear();
+    for (const xpr::CommandInfo &c : m_plugins->commands()) {
+        if (!filter.isEmpty() && !c.name.toLower().startsWith(filter)) continue;
+        QString label = QLatin1Char('/') + c.name;
+        if (!c.argsHint.isEmpty()) label += QLatin1Char(' ') + c.argsHint;
+        if (!c.description.isEmpty()) label += QStringLiteral("    — ") + c.description;
+        auto *item = new QListWidgetItem(label, m_commandPopup);
+        item->setData(Qt::UserRole, c.name);
+        item->setToolTip(c.description);
+    }
+    if (m_commandPopup->count() == 0) {
+        m_commandPopup->hide();
+        return;
+    }
+    m_commandPopup->setCurrentRow(0);
+    const QPoint base = m_input->mapTo(this, QPoint(0, 0));
+    const int h = qMin(200, 28 * m_commandPopup->count() + 8);
+    m_commandPopup->setGeometry(base.x(), qMax(0, base.y() - h - 4), m_input->width(), h);
+    m_commandPopup->show();
+    m_commandPopup->raise();
+}
+
+void MainWindow::completeCommandFromPopup()
+{
+    if (!m_commandPopup) return;
+    QListWidgetItem *item = m_commandPopup->currentItem();
+    if (!item) {
+        m_commandPopup->hide();
+        return;
+    }
+    const QString name = item->data(Qt::UserRole).toString();
+    m_commandPopup->hide();
+    if (name.isEmpty()) return;
+    m_input->setPlainText(QLatin1Char('/') + name + QLatin1Char(' '));
+    m_input->moveCursor(QTextCursor::End);
+    m_input->setFocus();
 }
 
 // ---------------------------------------------------------------------------

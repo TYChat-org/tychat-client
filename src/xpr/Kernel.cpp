@@ -546,6 +546,67 @@ bool Kernel::pullPanel(const QString &pluginId, const QString &panelId,
     return true;
 }
 
+QList<CommandInfo> Kernel::commands() const
+{
+    QList<CommandInfo> out;
+    QSet<QString> seen;
+    for (const Manifest &m : m_manifests) {
+        if (!m.valid) continue;
+        for (const CommandContribution &c : m.commands) {
+            const QString name = c.name.toLower();
+            if (name.isEmpty() || seen.contains(name)) continue;
+            // 声明了 permission 的命令：未授权不列出（补全里不出现，调用也会被拒）
+            if (!c.permission.isEmpty() && !isAuthorized(m.id, c.permission)) continue;
+            CommandInfo info;
+            info.name = name;
+            info.description = c.description;
+            info.argsHint = c.argsHint;
+            info.permission = c.permission;
+            info.pluginId = m.id;
+            out.append(info);
+            seen.insert(name);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const CommandInfo &a, const CommandInfo &b) {
+        return a.name < b.name;
+    });
+    return out;
+}
+
+bool Kernel::invokeCommand(const QString &pluginId, const QString &command, const QString &args,
+                           const QString &conversationId,
+                           std::function<void(bool, const QJsonObject &)> done)
+{
+    if (command.isEmpty() || !m_pipelineService) return false;
+    const Manifest *m = findByIdPtr(pluginId);
+    if (!m) return false;
+
+    // 权限双保险：命令必须在该插件清单里声明过；声明了 permission 的须已被授予
+    bool declared = false;
+    for (const CommandContribution &c : m->commands) {
+        if (c.name.compare(command, Qt::CaseInsensitive) != 0) continue;
+        declared = true;
+        if (!c.permission.isEmpty() && !isAuthorized(pluginId, c.permission)) return false;
+        break;
+    }
+    if (!declared) return false;
+
+    ProcessHost *host = m_hosts.value(pluginId);
+    if (!host || host->state() != PluginState::Ready || !host->channel()) return false;
+
+    QJsonObject params;
+    params.insert(QStringLiteral("command"), command);
+    params.insert(QStringLiteral("args"), args);
+    if (!conversationId.isEmpty()) params.insert(QStringLiteral("conversationId"), conversationId);
+
+    const int callId = host->channel()->call(QString::fromLatin1(methods::kHostCommandInvoke), params,
+                                             kUiRequestTimeoutMs);
+    m_pipelineService->track(pluginId, callId, [done](bool ok, const QJsonObject &result) {
+        if (done) done(ok, result);
+    });
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // 信任（M4.5；门面委托 TrustGate）
 // ---------------------------------------------------------------------------

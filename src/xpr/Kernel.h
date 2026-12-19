@@ -149,6 +149,22 @@ public:
     bool pullPanel(const QString &pluginId, const QString &panelId,
                    std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
 
+    // ---- 斜杠命令（contributes.commands）----
+
+    /**
+     * 当前可用命令：插件清单有效；命令声明了 permission 的须已被信任并授予该权限；
+     * 跨插件重名时扫描顺序先者生效；结果按 name 排序（供输入框 `/` 补全）。
+     */
+    QList<CommandInfo> commands() const;
+
+    /**
+     * 调插件执行命令：发 HostCommandInvoke {command, args, conversationId?}（超时 5 s）。
+     * 未注册 / 未授权 / 插件未 Ready 时返回 false 且不回调。
+     */
+    bool invokeCommand(const QString &pluginId, const QString &command, const QString &args,
+                       const QString &conversationId,
+                       std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
+
     // ---- 消息管道（M4）----
 
     /**

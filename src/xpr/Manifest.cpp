@@ -70,6 +70,35 @@ QList<ConfigField> parseConfigFields(const QJsonObject &cfg)
     return out;
 }
 
+/** 解析 contributes.commands[]：name 小写、[a-z][a-z0-9_-]{0,31}；非法/重名跳过 */
+QList<CommandContribution> parseCommands(const QJsonArray &arr)
+{
+    QList<CommandContribution> out;
+    QSet<QString> seen;
+    for (const QJsonValue &cv : arr) {
+        if (!cv.isObject()) continue;
+        const QJsonObject co = cv.toObject();
+        CommandContribution c;
+        c.name = trimmedString(co, QStringLiteral("name")).toLower();
+        bool ok = c.name.size() >= 1 && c.name.size() <= 32
+                  && c.name.at(0) >= QLatin1Char('a') && c.name.at(0) <= QLatin1Char('z');
+        for (int i = 1; ok && i < c.name.size(); ++i) {
+            const QChar ch = c.name.at(i);
+            const bool good = (ch >= QLatin1Char('a') && ch <= QLatin1Char('z'))
+                              || (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+                              || ch == QLatin1Char('_') || ch == QLatin1Char('-');
+            if (!good) ok = false;
+        }
+        if (!ok || seen.contains(c.name)) continue;
+        c.description = co.value(QStringLiteral("description")).toString().left(120);
+        c.argsHint = co.value(QStringLiteral("argsHint")).toString().left(40);
+        c.permission = trimmedString(co, QStringLiteral("permission"));
+        seen.insert(c.name);
+        out.append(c);
+    }
+    return out;
+}
+
 /** 解析 v2 的 contributes.menus[]，也接受 v1 的 ui.menu[] 同构数组。 */
 void parseMenus(const QJsonArray &arr, const QString &pluginId, QList<MenuContribution> *out)
 {
@@ -216,6 +245,7 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
         }
         parseMenus(contributes.value(QStringLiteral("menus")).toArray(), m.id, &m.menus);
         m.configFields = parseConfigFields(contributes.value(QStringLiteral("configuration")).toObject());
+        m.commands = parseCommands(contributes.value(QStringLiteral("commands")).toArray());
 
         for (const QJsonValue &pv : contributes.value(QStringLiteral("panels")).toArray()) {
             if (pv.isObject()) parsePanel(pv.toObject(), m.id, &m.panels);
