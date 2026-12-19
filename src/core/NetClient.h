@@ -66,7 +66,8 @@ public:
     int pendingCount() const { return int(m_outbox.size()); }
 
     /** 发送文本消息；返回消息 id，未就绪或内容为空时返回空字符串 */
-    QString sendMessage(const QString &to, const QString &text, const QString &replyTo = QString());
+    QString sendMessage(const QString &to, const QString &text, const QString &replyTo = QString(),
+                        const QString &via = QString());
 
     /** 发送文件消息（fileMeta 为上传接口返回的元数据） */
     QString sendFileMessage(const QString &to, const QJsonObject &fileMeta);

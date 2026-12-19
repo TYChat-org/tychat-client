@@ -18,6 +18,7 @@ struct Envelope
     qint64 seq = 0;
     QString from;
     QString to;
+    QString via; // 代发插件 id（可选，信封顶层字段）
     QJsonObject body;
     QString replyTo; // 空字符串表示没有引用
 

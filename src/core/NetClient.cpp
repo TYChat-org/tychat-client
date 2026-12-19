@@ -80,7 +80,8 @@ void NetClient::disconnectFromHost()
     setState(State::Closed);
 }
 
-QString NetClient::sendMessage(const QString &to, const QString &text, const QString &replyTo)
+QString NetClient::sendMessage(const QString &to, const QString &text, const QString &replyTo,
+                               const QString &via)
 {
     if (m_state != State::Ready) return QString();
     if (text.isEmpty()) return QString();
@@ -89,6 +90,7 @@ QString NetClient::sendMessage(const QString &to, const QString &text, const QSt
     env.body.insert(QStringLiteral("kind"), QStringLiteral("text"));
     env.body.insert(QStringLiteral("text"), text);
     if (!replyTo.isEmpty()) env.replyTo = replyTo;
+    if (!via.isEmpty()) env.via = via;
 
     const QString id = env.id;
     m_outbox.insert(id, Pending{env, 0});

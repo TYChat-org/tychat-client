@@ -335,8 +335,35 @@ static void testInboundFilter()
     }
 }
 
+static void testViaCrossEnd()
+{
+    QJsonObject body;
+    body.insert(QStringLiteral("kind"), QStringLiteral("text"));
+    body.insert(QStringLiteral("text"), QStringLiteral("代发"));
+
+    Envelope env = Envelope::make(QStringLiteral("chat.recv"), QStringLiteral("u_a"),
+                                  QStringLiteral("#g"), body, 7);
+    env.via = QStringLiteral("hub");
+    const QJsonObject json = env.toJson();
+    CHECK_EQ(json.value(QStringLiteral("via")).toString(), QStringLiteral("hub"));
+
+    bool ok = false;
+    const Envelope back = Envelope::fromJson(json, &ok);
+    CHECK(ok);
+    CHECK_EQ(back.via, QStringLiteral("hub"));
+
+    const Message m = Message::fromEnvelope(back, QStringLiteral("u_a"));
+    CHECK_EQ(m.via, QStringLiteral("hub"));
+
+    // 没有 via 时 toJson 不写该字段
+    Envelope plain = Envelope::make(QStringLiteral("chat.recv"), QStringLiteral("u_a"),
+                                    QStringLiteral("#g"), body, 8);
+    CHECK(!plain.toJson().contains(QStringLiteral("via")));
+}
+
 int runSessionTests()
 {
+    testViaCrossEnd();
     testEnsureConversation();
     testConversationAddedSignal();
     testMessageSortedBySeq();

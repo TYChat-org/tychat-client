@@ -61,6 +61,9 @@ Envelope Envelope::fromJson(const QJsonObject &obj, bool *ok)
     const QJsonValue replyVal = obj.value(QStringLiteral("reply_to"));
     if (replyVal.isString()) env.replyTo = replyVal.toString();
 
+    const QJsonValue viaVal = obj.value(QStringLiteral("via"));
+    if (viaVal.isString()) env.via = viaVal.toString();
+
     if (ok) *ok = true;
     return env;
 }
@@ -76,6 +79,7 @@ QJsonObject Envelope::toJson() const
     obj.insert(QStringLiteral("to"), to);
     obj.insert(QStringLiteral("body"), body);
     if (!replyTo.isEmpty()) obj.insert(QStringLiteral("reply_to"), replyTo);
+    if (!via.isEmpty()) obj.insert(QStringLiteral("via"), via);
     return obj;
 }
 

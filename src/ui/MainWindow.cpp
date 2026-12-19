@@ -252,13 +252,12 @@ MainWindow::MainWindow(QWidget *parent)
                 if (error) *error = QStringLiteral("连接未就绪");
                 return QString();
             }
-            const QString id = m_net->sendMessage(conv, text);
+            const QString id = m_net->sendMessage(conv, text, QString(), via);
             if (id.isEmpty()) {
                 if (error) *error = QStringLiteral("发送失败");
                 return QString();
             }
-            // via 落在本地视图上，气泡会显示「由 XX 插件代发」；
-            // 跨端标记需要协议层与 Hub 配合（见 docs/plugin-api.md 的待办）
+            // via 随信封发往 Hub 落库/广播（其它端也显示）；本地气泡同样显示「由 XX 插件代发」
             m_store->appendLocal(conv, id, text, m_net->userId(), QString(), via);
             return id;
         };
