@@ -680,3 +680,13 @@ maxLinesPerPlugin=2000
 ### 18.2 是否把 M0 与 M1 合并
 
 **不采纳合并。** M0 已独立完成且全绿，它的价值恰恰是「把行为漂移隔离在一个可回滚的小步里」——现在合并，等于让已经付掉的成本再付一次。M1 的范围已按评审扩大（日志、状态事件、`Legacy` 状态、stdio 桥接），交付价值不受影响。
+
+---
+
+## 开发者模式（P1 §3.4，2026-12-19 补）
+
+- **`tychat.exe --plugin-dev-dir <dir>`**（可多次）：直接加载未打包的插件目录——`<dir>` 本身含 `plugin.json`，或是若干含 `plugin.json` 的子目录的父目录。dev 插件与 ExPlugin 扫描结果按路径去重合并；不复制、不打包。
+- **文件监视自动重启**：内核每 1 s 轮询 dev 插件目录的内容指纹（`pluginContentFingerprint`）；指纹变化 → 重扫对账；**正在运行的** dev 插件自动 `restart()`（重新握手）。首次只加载、不自动启动；未运行的插件内容变化只更新清单（`NeedsRestart`）。
+- **信任**：dev 插件仍走同一信任模型；代码变化会改变内容指纹 → 需重新确认授权；握手/日志不受影响。
+- **RPC 追踪**：`--plugin-trace` 或环境变量 `XPR_TRACE=1` 开启；插件日志写入 `[trace]` 行——`← <method> (id=…)` 入站请求、`→ <Host*> #callId` 出站请求（UiAction / PanelPull / CommandInvoke / CapabilityInvoke / PipelineInvoke）、`✓/✗ callId=…` 完成（插件管理面板的日志区可见）。
+- **`sdk/xpr-sim.cjs`**：Node 版宿主模拟器（握手 / HostEvent / HostPipelineInvoke / HostCommandInvoke / HostCapabilityInvoke），`xprpack --watch` 见 sdk README。

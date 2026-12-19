@@ -145,13 +145,68 @@ QList<QPair<QString, QString>> removeDependencyCycles(QList<Manifest> *manifests
     return rejected;
 }
 
+void PluginScanner::setDevDirs(const QStringList &dirs)
+{
+    m_devDirs = dirs;
+}
+
+QStringList PluginScanner::devPluginDirs() const
+{
+    QStringList out;
+    QSet<QString> seen;
+    for (const QString &raw : m_devDirs) {
+        if (raw.trimmed().isEmpty()) continue;
+        const QString dir = QDir::cleanPath(QDir(raw).absolutePath());
+        // 情况 1：<dir> 本身就是插件目录（直接含 plugin.json）
+        if (QFileInfo::exists(QDir(dir).absoluteFilePath(QStringLiteral("plugin.json")))) {
+            if (!seen.contains(dir)) {
+                seen.insert(dir);
+                out.append(dir);
+            }
+            continue;
+        }
+        // 情况 2：<dir> 是父目录，子目录里各含 plugin.json
+        QDir parent(dir);
+        if (!parent.exists()) continue;
+        const QFileInfoList subs =
+            parent.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QFileInfo &sub : subs) {
+            if (sub.fileName().startsWith(QLatin1Char('.'))) continue;
+            const QString subDir = QDir::cleanPath(sub.absoluteFilePath());
+            if (!QFileInfo::exists(QDir(subDir).absoluteFilePath(QStringLiteral("plugin.json")))) {
+                continue;
+            }
+            if (seen.contains(subDir)) continue;
+            seen.insert(subDir);
+            out.append(subDir);
+        }
+    }
+    return out;
+}
+
+QList<QString> PluginScanner::allPluginDirs(const QString &appDir) const
+{
+    QList<QString> out;
+    QSet<QString> seen;
+    auto add = [&out, &seen](const QString &dir) {
+        const QString clean = QDir::cleanPath(dir);
+        if (clean.isEmpty() || seen.contains(clean)) return;
+        seen.insert(clean);
+        out.append(clean);
+    };
+    for (const QString &d : enumeratePluginDirs(appDir)) add(d);
+    for (const QString &d : devPluginDirs()) add(d);
+    return out;
+}
+
 QVector<ScanItem> PluginScanner::scanSync(const QString &appDir)
 {
     // 作废进行中的异步扫描：同步调用意味着调用方要立刻拿到结果
     ++m_generation;
     m_scanning = false;
+    m_lastAppDir = appDir;
 
-    const QList<QString> dirs = enumeratePluginDirs(appDir);
+    const QList<QString> dirs = allPluginDirs(appDir);
     QVector<ScanItem> batch(dirs.size());
     for (int i = 0; i < dirs.size(); ++i) {
         batch[i].dir = dirs[i];
@@ -164,7 +219,8 @@ QVector<ScanItem> PluginScanner::scanSync(const QString &appDir)
 void PluginScanner::scanAsync(const QString &appDir)
 {
     const int generation = ++m_generation;
-    const QList<QString> dirs = enumeratePluginDirs(appDir);
+    m_lastAppDir = appDir;
+    const QList<QString> dirs = allPluginDirs(appDir);
 
     m_slots.clear();
     m_slots.resize(dirs.size());

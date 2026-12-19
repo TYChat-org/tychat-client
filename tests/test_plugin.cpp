@@ -880,6 +880,51 @@ static void testCapabilityProviders()
     CHECK(k.isAuthorized(QStringLiteral("capc"), QStringLiteral("CapabilityCall")));
 }
 
+static void writeDevPlugin(const QString &dir, const QJsonObject &manifest)
+{
+    QDir().mkpath(dir);
+    QFile f(dir + QStringLiteral("/plugin.json"));
+    CHECK(f.open(QIODevice::WriteOnly));
+    f.write(QJsonDocument(manifest).toJson());
+    f.close();
+    QFile e(dir + QStringLiteral("/run.exe"));
+    CHECK(e.open(QIODevice::WriteOnly));
+    e.write("x");
+    e.close();
+}
+
+static void testDevDirs()
+{
+    const QString root = makeRoot(QStringLiteral("devdirs-main"));
+    // ExPlugin 下没有插件；插件来自 --plugin-dev-dir（未打包目录）
+    const QString devDir = root + QStringLiteral("/devsrc/mydev");
+    writeDevPlugin(devDir, baseManifest(QStringLiteral("mydev")));
+
+    xpr::Kernel k;
+    CHECK(!k.traceEnabled());
+    k.setTraceEnabled(true);
+    CHECK(k.traceEnabled());
+
+    k.setDevDirs({ devDir }); // 单个插件目录形态
+    CHECK_EQ(k.scan(root), 1);
+    CHECK(k.findById(QStringLiteral("mydev")).valid);
+
+    // 父目录形态：子目录各含 plugin.json
+    const QString devParent = root + QStringLiteral("/devparent");
+    writeDevPlugin(devParent + QStringLiteral("/a"), baseManifest(QStringLiteral("dev-a")));
+    writeDevPlugin(devParent + QStringLiteral("/b"), baseManifest(QStringLiteral("dev-b")));
+    k.setDevDirs({ devParent });
+    CHECK_EQ(k.scan(root), 2);
+    CHECK(k.findById(QStringLiteral("dev-a")).valid);
+    CHECK(k.findById(QStringLiteral("dev-b")).valid);
+
+    // 关闭开发者目录后重新扫描 → dev 插件被移除
+    k.setDevDirs({});
+    k.scan(root);
+    CHECK(!k.findById(QStringLiteral("dev-a")).valid);
+    CHECK(k.removedIds().contains(QStringLiteral("dev-a")));
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -909,6 +954,7 @@ int runPluginTests()
     testRequiresPluginsEnforced();
     testCommands();
     testCapabilityProviders();
+    testDevDirs();
     testExpandPathVariables();
     testAsyncScanMatchesSync();
     testAsyncScanNewBatchWins();

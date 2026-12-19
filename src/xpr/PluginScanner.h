@@ -5,6 +5,7 @@
 #include <QPair>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QThreadPool>
 #include <QVector>
 
@@ -40,6 +41,16 @@ public:
 
     static QList<QString> enumeratePluginDirs(const QString &appDir);
 
+    /**
+     * 开发者模式（--plugin-dev-dir）：额外直接加载的未打包插件目录。
+     * 每项可以是含 plugin.json 的插件目录，或含这种子目录的父目录。
+     */
+    void setDevDirs(const QStringList &dirs);
+    /** 解析后的 dev 插件目录列表（绝对路径去重） */
+    QStringList devPluginDirs() const;
+    /** 最近一次 scan/scanAsync 使用的 appDir（dev 轮询重扫用） */
+    QString lastAppDir() const { return m_lastAppDir; }
+
     /** 同步扫描：作废进行中的异步扫描，返回全部目录的结果 */
     QVector<ScanItem> scanSync(const QString &appDir);
 
@@ -53,6 +64,7 @@ signals:
     void scanned(int generation, const QVector<xpr::ScanItem> &items);
 
 private:
+    QList<QString> allPluginDirs(const QString &appDir) const;
     void onDirScanned(int generation, int index, const Manifest &manifest, const QString &reason);
     void finishAsyncScan(int generation);
 
@@ -61,6 +73,8 @@ private:
     int m_pendingCount = 0;
     bool m_scanning = false;
     QVector<ScanItem> m_slots;
+    QStringList m_devDirs;
+    QString m_lastAppDir;
 };
 
 } // namespace xpr

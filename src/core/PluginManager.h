@@ -196,6 +196,11 @@ public:
                        const QString &conversationId,
                        std::function<void(bool, const QJsonObject &)> done = nullptr);
 
+    /** 开发者模式：直接加载未打包的插件目录（--plugin-dev-dir） */
+    void setDevDirs(const QStringList &dirs);
+    /** 开发者模式：RPC 追踪开关（[trace] 日志） */
+    void setTraceEnabled(bool enabled);
+
     /**
      * 执行一段消息管道（M4）。
      * @param budgetMs 总预算；到期按 pass 放行

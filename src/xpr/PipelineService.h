@@ -37,6 +37,9 @@ public:
     bool isBusy() const { return m_pipeline && m_pipeline->isBusy(); }
     Pipeline *pipeline() const { return m_pipeline; }
 
+    /** 追踪开关：把 HostPipelineInvoke 发起记录写入插件日志（[trace] → 行） */
+    void setTraceEnabled(bool enabled) { m_trace = enabled; }
+
     void track(const QString &pluginId, int callId, Callback cb);
     void finishCall(const QString &pluginId, int callId, const QJsonValue &result,
                     int code, const QString &message);
@@ -51,6 +54,7 @@ private:
     std::function<const QList<Manifest> &()> m_manifests;
     std::function<ProcessHost *(const QString &)> m_hostOf;
     QHash<QString, std::function<void(bool, const QJsonObject &)>> m_calls;
+    bool m_trace = false;
 };
 
 } // namespace xpr

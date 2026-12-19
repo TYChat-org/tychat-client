@@ -64,6 +64,7 @@ Kernel::Kernel(QObject *parent)
     : QObject(parent)
     , m_log(new PluginLog(2000, this))
 {
+    m_trace = (qEnvironmentVariable("XPR_TRACE") == QLatin1String("1"));
     connect(m_log, &PluginLog::lineAppended, this,
             [this](const QString &id, const QString &line, bool isError) {
                 emit pluginLogAppended(id, line, isError);
@@ -389,6 +390,10 @@ bool Kernel::start(const QString &id, QString *error)
             [this, id](const QString &method, const QJsonValue &reqId, const QJsonObject &params) {
                 ProcessHost *h = m_hosts.value(id);
                 if (!h || !h->channel()) return;
+                if (m_trace) {
+                    m_log->append(id, QStringLiteral("[trace] ← %1 (id=%2)")
+                                          .arg(method, reqId.toVariant().toString()), false);
+                }
                 // 插件间能力调用由 Kernel 直接处理（需要能力表与信任判定）
                 if (method == QLatin1String(methods::kHostCapabilityList)
                     || method == QLatin1String(methods::kHostCapabilityCall)) {
@@ -399,6 +404,14 @@ bool Kernel::start(const QString &id, QString *error)
             });
     connect(host, &ProcessHost::rpcCallFinished, this,
             [this, id](int callId, const QJsonValue &result, int code, const QString &message) {
+                if (m_trace) {
+                    m_log->append(id,
+                                  QStringLiteral("[trace] %1 callId=%2%3")
+                                      .arg(code == 0 ? QStringLiteral("✓") : QStringLiteral("✗"))
+                                      .arg(callId)
+                                      .arg(code == 0 ? QString() : QStringLiteral("：") + message),
+                                  code != 0);
+                }
                 if (m_pipelineService) {
                     m_pipelineService->finishCall(id, callId, result, code, message);
                 }
@@ -533,6 +546,10 @@ bool Kernel::invokeUiAction(const QString &pluginId, const QString &slot, const 
 
     const int callId = host->channel()->call(QString::fromLatin1(methods::kHostUiAction), params,
                                              kUiRequestTimeoutMs);
+    if (m_trace) {
+        m_log->append(pluginId,
+                      QStringLiteral("[trace] → HostUiAction #%1").arg(callId), false);
+    }
     m_pipelineService->track(pluginId, callId, [done](bool ok, const QJsonObject &result) {
         if (done) done(ok, result);
     });
@@ -550,6 +567,10 @@ bool Kernel::pullPanel(const QString &pluginId, const QString &panelId,
     params.insert(QStringLiteral("panelId"), panelId);
     const int callId = host->channel()->call(QString::fromLatin1(methods::kHostPanelPull), params,
                                              kUiRequestTimeoutMs);
+    if (m_trace) {
+        m_log->append(pluginId,
+                      QStringLiteral("[trace] → HostPanelPull #%1").arg(callId), false);
+    }
     m_pipelineService->track(pluginId, callId, [done](bool ok, const QJsonObject &result) {
         if (done) done(ok, result);
     });
@@ -611,6 +632,10 @@ bool Kernel::invokeCommand(const QString &pluginId, const QString &command, cons
 
     const int callId = host->channel()->call(QString::fromLatin1(methods::kHostCommandInvoke), params,
                                              kUiRequestTimeoutMs);
+    if (m_trace) {
+        m_log->append(pluginId,
+                      QStringLiteral("[trace] → HostCommandInvoke #%1").arg(callId), false);
+    }
     m_pipelineService->track(pluginId, callId, [done](bool ok, const QJsonObject &result) {
         if (done) done(ok, result);
     });
@@ -703,6 +728,10 @@ void Kernel::handleCapabilityRpc(const QString &pluginId, const QString &method,
 
     const int callId = host->channel()->call(QString::fromLatin1(methods::kHostCapabilityInvoke), p,
                                              kCapabilityTimeoutMs);
+    if (m_trace) {
+        m_log->append(providerId,
+                      QStringLiteral("[trace] → HostCapabilityInvoke #%1").arg(callId), false);
+    }
     const QPointer<RpcChannel> callerCh(channel);
     m_pipelineService->track(providerId, callId,
                              [callerCh, id](bool ok, const QJsonObject &result) {
@@ -854,6 +883,79 @@ void Kernel::handlePluginNotification(const QString &id, const QString &method,
 
     // M0.5 只认 HostLog；其余方法在 M2 的 RpcDispatcher 里实现
     m_log->append(id, QStringLiteral("[内核] 暂未实现的方法：%1（M2）").arg(method), true);
+}
+
+// ---------------------------------------------------------------------------
+// 开发者模式（P1 §3.4）：--plugin-dev-dir 直接加载 + 文件指纹轮询自动重启 + RPC 追踪
+// ---------------------------------------------------------------------------
+
+void Kernel::setDevDirs(const QStringList &dirs)
+{
+    if (!m_scanner) return;
+    m_scanner->setDevDirs(dirs);
+    m_devLastHash.clear();
+    if (dirs.isEmpty()) {
+        if (m_devTimer) m_devTimer->stop();
+        return;
+    }
+    if (!m_devTimer) {
+        m_devTimer = new QTimer(this);
+        m_devTimer->setInterval(1000);
+        connect(m_devTimer, &QTimer::timeout, this, &Kernel::pollDevPlugins);
+    }
+    pollDevPlugins(); // 立即：加载 dev 插件（若已 scan 过）
+    m_devTimer->start();
+}
+
+void Kernel::setTraceEnabled(bool enabled)
+{
+    m_trace = enabled;
+    if (m_pipelineService) m_pipelineService->setTraceEnabled(enabled);
+}
+
+void Kernel::pollDevPlugins()
+{
+    if (!m_scanner) return;
+    const QStringList dirs = m_scanner->devPluginDirs();
+    if (dirs.isEmpty()) return;
+
+    QHash<QString, QString> now;
+    for (const QString &d : dirs) now.insert(QDir::cleanPath(d), pluginContentFingerprint(d));
+
+    const bool first = m_devLastHash.isEmpty();
+    const QHash<QString, QString> prev = m_devLastHash;
+    m_devLastHash = now;
+
+    if (!first) {
+        bool changed = false;
+        for (auto it = now.constBegin(); it != now.constEnd(); ++it) {
+            if (prev.value(it.key()) != it.value()) {
+                changed = true;
+                break;
+            }
+        }
+        if (!changed) return; // 目录内容指纹没变：1 s 轮询空跑，不重扫
+    }
+
+    // 重新扫描（包含 dev 目录）并对账
+    const QString appDir = m_scanner->lastAppDir();
+    if (!appDir.isEmpty()) {
+        applyResults(m_scanner->scanSync(appDir));
+        emit scanned(count());
+    }
+    if (first) return; // 首次只是加载 dev 插件，不自动重启
+
+    // 内容变化的 dev 插件若正在运行 → 自动重启（重新握手）
+    for (const Manifest &m : m_manifests) {
+        const QString d = QDir::cleanPath(m.dir);
+        if (!now.contains(d) || prev.value(d) == now.value(d)) continue;
+        if (!isRunning(m.id)) continue;
+        m_log->append(m.id, QStringLiteral("[内核] 开发目录内容变化，自动重启"), false);
+        QString err;
+        if (!restart(m.id, &err)) {
+            m_log->append(m.id, QStringLiteral("[内核] 自动重启失败：%1").arg(err), true);
+        }
+    }
 }
 
 QString Kernel::expandPath(const QString &path)

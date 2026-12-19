@@ -42,6 +42,9 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
+    /** 开发者模式（P1 §3.4）：直接加载 dev 插件目录 + RPC 追踪开关（应在 show 之前调用） */
+    void setPluginDevOptions(const QStringList &devDirs, bool trace);
+
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 

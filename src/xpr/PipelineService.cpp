@@ -128,6 +128,10 @@ void PipelineService::invoke(const QString &pluginId, Pipeline::Stage stage,
 
     const int callId = host->channel()->call(QString::fromLatin1(methods::kHostPipelineInvoke),
                                              params, kPipelinePluginTimeoutMs);
+    if (m_trace) {
+        m_log->append(pluginId,
+                      QStringLiteral("[trace] → HostPipelineInvoke #%1").arg(callId), false);
+    }
     track(pluginId, callId, [callback](bool ok, const QJsonObject &result) {
         if (callback) callback(ok ? result : QJsonObject());
     });

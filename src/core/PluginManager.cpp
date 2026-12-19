@@ -230,6 +230,16 @@ bool PluginManager::invokeCommand(const QString &pluginId, const QString &comman
     return m_kernel->invokeCommand(pluginId, command, args, conversationId, std::move(done));
 }
 
+void PluginManager::setDevDirs(const QStringList &dirs)
+{
+    m_kernel->setDevDirs(dirs);
+}
+
+void PluginManager::setTraceEnabled(bool enabled)
+{
+    m_kernel->setTraceEnabled(enabled);
+}
+
 void PluginManager::runPipeline(xpr::Pipeline::Stage stage, const QJsonObject &message,
                                 int budgetMs, std::function<void(const QJsonObject &)> done)
 {

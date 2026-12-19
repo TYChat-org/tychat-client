@@ -489,6 +489,13 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow() = default;
 
+void MainWindow::setPluginDevOptions(const QStringList &devDirs, bool trace)
+{
+    if (!m_plugins) return;
+    if (!devDirs.isEmpty()) m_plugins->setDevDirs(devDirs);
+    if (trace) m_plugins->setTraceEnabled(true);
+}
+
 // ---------------------------------------------------------------------------
 // 界面
 // ---------------------------------------------------------------------------

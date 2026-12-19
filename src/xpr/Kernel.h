@@ -21,6 +21,8 @@
 class QThreadPool;
 class QTimer;
 
+class QTimer;
+
 namespace xpr {
 
 class EventBus;
@@ -158,6 +160,15 @@ public:
      */
     QList<CommandInfo> commands() const;
 
+    // ---- 开发者模式（P1 §3.4）----
+
+    /** 直接加载未打包的插件目录（目录本身含 plugin.json，或直接子目录含 plugin.json） */
+    void setDevDirs(const QStringList &dirs);
+
+    /** 追踪开关：把 RPC 往返写入插件日志（前缀 [trace]）；环境变量 XPR_TRACE=1 也会开启 */
+    void setTraceEnabled(bool enabled);
+    bool traceEnabled() const { return m_trace; }
+
     /**
      * 调插件执行命令：发 HostCommandInvoke {command, args, conversationId?}（超时 5 s）。
      * 未注册 / 未授权 / 插件未 Ready 时返回 false 且不回调。
@@ -257,6 +268,9 @@ private:
     void handleCapabilityRpc(const QString &pluginId, const QString &method, const QJsonValue &id,
                              const QJsonObject &params, RpcChannel *channel);
 
+    /** 开发者模式：1 s 轮询 dev 插件目录指纹；变化则重扫，正在运行的 dev 插件自动重启 */
+    void pollDevPlugins();
+
     /** 依赖级联：插件 id 离开 Ready/停止后，停掉 requires.plugins 引用它的插件 */
     void cascadeStopDependents(const QString &id);
 
@@ -282,6 +296,11 @@ private:
     std::unique_ptr<TrustGate> m_trustGate;             // 信任存储与权限判定
     std::unique_ptr<PipelineService> m_pipelineService; // 管道与待回包调用表
     HealthMonitor *m_health = nullptr;                  // HostPing 存活监控
+
+    // ---- 开发者模式 ----
+    QTimer *m_devTimer = nullptr;
+    QHash<QString, QString> m_devLastHash; // dev 插件目录 → 上次内容指纹
+    bool m_trace = false;                  // RPC 追踪开关
 };
 
 } // namespace xpr
