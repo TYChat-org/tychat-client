@@ -59,6 +59,8 @@ PluginManager::PluginManager(QObject *parent)
     : QObject(parent)
     , m_kernel(new xpr::Kernel(this))
 {
+    // TYCHAT_XPR=0：插件系统总开关（禁用全部插件，主程序按「无插件」运行）
+    m_disabled = (qEnvironmentVariable("TYCHAT_XPR") == QLatin1String("0"));
     // 内核的状态与日志事件原样转发给上层（面板、状态栏）
     connect(m_kernel, &xpr::Kernel::pluginStateChanged, this,
             [this](const QString &id, xpr::PluginState state, const QString &detail) {
@@ -93,6 +95,7 @@ void PluginManager::syncView()
 
 int PluginManager::scan(const QString &appDir)
 {
+    if (m_disabled) return 0;
     const int valid = m_kernel->scan(appDir);
     syncView();
     emit scanned(valid);
@@ -101,6 +104,7 @@ int PluginManager::scan(const QString &appDir)
 
 void PluginManager::scanAsync(const QString &appDir)
 {
+    if (m_disabled) return;
     m_kernel->scanAsync(appDir);
 }
 
@@ -247,6 +251,8 @@ bool PluginManager::invokeCommand(const QString &pluginId, const QString &comman
 
 void PluginManager::setDevDirs(const QStringList &dirs)
 {
+    if (m_disabled) return;
+
     m_kernel->setDevDirs(dirs);
 }
 

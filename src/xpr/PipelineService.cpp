@@ -1,5 +1,6 @@
 #include "xpr/PipelineService.h"
 
+#include <QDateTime>
 #include <QJsonValue>
 
 #include <algorithm>
@@ -46,10 +47,28 @@ void PipelineService::run(Pipeline::Stage stage, const QJsonObject &message, int
     m_pipeline->run(stage, message, budgetMs, std::move(done));
 }
 
-void PipelineService::track(const QString &pluginId, int callId, Callback cb)
+void PipelineService::track(const QString &pluginId, int callId, Callback cb, bool pipelineCall)
 {
     const QString key = pluginId + QLatin1Char('#') + QString::number(callId);
     m_calls.insert(key, std::move(cb));
+    if (pipelineCall) m_pipelineCalls.insert(key);
+}
+
+void PipelineService::setTimeoutCircuit(int threshold, qint64 cooldownMs)
+{
+    if (threshold > 0) m_timeoutThreshold = threshold;
+    if (cooldownMs > 0) m_circuitCooldownMs = cooldownMs;
+}
+
+bool PipelineService::isCircuitOpen(const QString &pluginId) const
+{
+    const qint64 until = m_circuitUntil.value(pluginId, 0);
+    return until > 0 && until > QDateTime::currentMSecsSinceEpoch();
+}
+
+int PipelineService::timeoutCount(const QString &pluginId) const
+{
+    return m_timeouts.value(pluginId, 0);
 }
 
 void PipelineService::finishCall(const QString &pluginId, int callId, const QJsonValue &result,
@@ -63,6 +82,22 @@ void PipelineService::finishCall(const QString &pluginId, int callId, const QJso
     m_calls.erase(it);
 
     const bool ok = (code == 0);
+    // 管道超时计数/熔断：仅统计管道调用（invoke 中标记）；连续超时达阈值熔断，成功回包清零
+    if (m_pipelineCalls.remove(key)) {
+        if (code == errors::kTimeout) {
+            const int n = ++m_timeouts[pluginId];
+            if (n >= m_timeoutThreshold) {
+                m_timeouts.remove(pluginId);
+                m_circuitUntil.insert(pluginId,
+                                      QDateTime::currentMSecsSinceEpoch() + m_circuitCooldownMs);
+                m_log->append(pluginId,
+                              QStringLiteral("[内核] 管道连续超时 %1 次 → 熔断 %2 ms（期间跳过该插件）")
+                                  .arg(n).arg(m_circuitCooldownMs), true);
+            }
+        } else if (ok) {
+            m_timeouts.remove(pluginId);
+        }
+    }
     if (!ok) {
         m_log->append(pluginId,
                       QStringLiteral("[内核] 请求失败（%1），按 pass 放行").arg(message), true);
@@ -97,6 +132,10 @@ QStringList PipelineService::participants(Pipeline::Stage stage) const
         // 握手前 / 失联失败的插件不能占管道预算
         const ProcessHost *host = m_hostOf(m.id);
         if (!host || host->state() != PluginState::Ready || !host->channel()) continue;
+
+        // 熔断冷却期内跳过该插件（到期后 lazy 自动恢复，无需定时器）
+        const qint64 until = m_circuitUntil.value(m.id, 0);
+        if (until > 0 && until > QDateTime::currentMSecsSinceEpoch()) continue;
 
         entries.append({ priority, m.id });
     }
@@ -134,7 +173,7 @@ void PipelineService::invoke(const QString &pluginId, Pipeline::Stage stage,
     }
     track(pluginId, callId, [callback](bool ok, const QJsonObject &result) {
         if (callback) callback(ok ? result : QJsonObject());
-    });
+    }, true);
 }
 
 } // namespace xpr

@@ -22,6 +22,7 @@ int runE2EProcessTests();
 int runPluginSourceTests();
 int runDiagnosticsTests();
 int runCardTests();
+int runCircuitTests();
 int runFileClientTests();
 int runRenderTests();
 
@@ -55,6 +56,7 @@ int main(int argc, char **argv)
     failures += runPluginSourceTests();
     failures += runDiagnosticsTests();
     failures += runCardTests();
+    failures += runCircuitTests();
     failures += runFileClientTests();
     failures += runRenderTests();
 

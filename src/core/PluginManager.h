@@ -165,6 +165,8 @@ public:
     QJsonArray auditJson() const;
     /** 审计落盘文件（JSONL；空 = 仅内存；设置时加载历史） */
     void setAuditFilePath(const QString &path);
+    /** TYCHAT_XPR=0 时为 true：不扫描/不加载任何插件（scan/scanAsync/setDevDirs 直接跳过） */
+    bool isDisabled() const { return m_disabled; }
     /** 各插件进程资源峰值（Windows Job Object：peakJobMemoryBytes / peakProcessMemoryBytes） */
     QJsonObject resourceReport() const;
 
@@ -263,6 +265,7 @@ private:
     void syncView();
 
     xpr::Kernel *m_kernel = nullptr;
+    bool m_disabled = false; // TYCHAT_XPR=0：插件系统总开关（不扫描/不加载）
     QList<PluginInfo> m_view;
 };
 

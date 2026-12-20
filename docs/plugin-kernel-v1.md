@@ -657,7 +657,7 @@ maxLinesPerPlugin=2000
 | P2-1 `expandPath` 变量表不全 | ✅ 变量表挪进 `shared/plugin-api.h`（并补齐 `%PROGRAMDATA%`/`%SYSTEMROOT%`/`%PUBLIC%`）；`build-client.ps1` 与 `CMakeLists.txt` 增加 `-I../shared`，代码与文档同源 | M0 |
 | P2-2 装插件要重启主程序 | 采纳：`QFileSystemWatcher` 监听 `ExPlugin/`，变化即 reconcile（依赖 P0-3），排 M2 不做 M4 | M2 |
 | P2-3 两处会过期的事实 | ✅ 已修：删掉「28 个现有基名」的数字、更正「`tool` 至今不加载」的错误表述 | M0 |
-| P2-4 缺回滚方式 | **仍未做**（2026-12-21 核对：代码无 `TYCHAT_XPR` 回退开关；`PluginManager` 门面仍是唯一路径；回退手段仍是删掉/回退内核代码） | 未排期 |
+| P2-4 缺回滚方式 | **✅ 已实现总开关（2026-12-21）**：`TYCHAT_XPR=0` 时 `PluginManager` 置 `m_disabled`——`scan`/`scanAsync`/`setDevDirs` 直接跳过、不加载任何插件、`plugins()/commands()/messageActions()` 为空、管道无参与者按 pass 放行；`PluginManager::isDisabled()` 可查。旧 v1 直连实现早已删除，因此回退粒度为「禁用全部插件或回退版本」（不再是删代码）。 | 已完成 |
 | P2-5 Kernel 职责边界不清 | ✅ 已写入 4.1 节：Kernel 只读文件系统，唯一的写是 QSettings 启用/信任记录 | M0 |
 | 合并 M0 + M1 | 不采纳：M0 已独立完成且全绿，合并只会让已付的代价重复付一次；但 M1 范围按评审建议扩大（含日志与状态） | — |
 | M0.25 契约冻结 | 采纳，作为 M1 前置：先冻结 `docs/plugin-api.md` 四张表再写 `ProcessHost` | M0.25 |
@@ -807,3 +807,18 @@ maxLinesPerPlugin=2000
 - 卡片块（delegate `extraPlainText`）：按钮显示为 `按钮：[批准] [拒绝]`，表单显示为 `表单：原因、环境、强制`；卡片本身仍只读绘制（不就地禁用/回填结果）。
 - 测试：`test_card.cpp`（actions/form/plugin 解析、delegate 尺寸与离屏 paint 不崩）；`test_plugin.cpp::testMessageActions` 增加未就绪 `invokeCardAction` 返回 false；hub `test/kernel-host-api.test.js`（host.send 自动补 `card.plugin`）。
 - 未做：卡片就地状态更新（点击后按钮禁用/结果回填原消息）；卡片消息的发送方（客户端插件/普通用户）发交互卡片（目前服务端插件 `host.send` 可发；`sendTo`/`broadcast` 需自行填 `card.plugin`）。**截至 2026-12-21 仍如此。**
+
+## 管道超时计数/熔断（2026-12-21）
+
+- `PipelineService`（`src/xpr/PipelineService.*`）：对**管道调用**（`invoke()` 内部以 `track(..., pipelineCall=true)` 标记）做连续超时统计——
+  收到 `errors::kTimeout`（-32001）时计数 +1；连续达到 `m_timeoutThreshold`（默认 3）→ 熔断该插件 `m_circuitCooldownMs`（默认 30000 ms），记日志
+  `[内核] 管道连续超时 N 次 → 熔断 ...ms`；成功回包（`code==0`）清零计数；非超时错误不计。
+- 熔断期间该插件从 `participants()` 中跳过（到期按 `QDateTime::currentMSecsSinceEpoch()` lazy 自动恢复，无需定时器）；调用方仍按 `pass` 放行。
+- 可调开关：`setTimeoutCircuit(threshold, cooldownMs)`（测试用小值）；查询：`isCircuitOpen(pluginId)`、`timeoutCount(pluginId)`。
+- 测试：`tests/test_circuit.cpp`（连续 2 次未熔断 / 第 3 次熔断 + 日志 / 成功清零 / 到期恢复 / 非超时错误与非管道调用不计）。
+
+## TYCHAT_XPR=0 插件总开关（2026-12-21）
+
+- `PluginManager` 构造时读环境变量 `TYCHAT_XPR`：等于 `"0"` → `m_disabled=true`；`scan()` 返回 0、`scanAsync()` 直接返回、`setDevDirs()` 忽略 → 不会扫描/加载任何插件。
+- 主程序其余路径不受影响：`commands()`/`messageActions()`/`plugins()` 为空，`runPipeline` 无参与者 → `pass` 放行，收发消息正常。
+- `PluginManager::isDisabled()` 可查询（测试 `tests/test_circuit.cpp`）。
