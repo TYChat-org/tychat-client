@@ -690,3 +690,29 @@ maxLinesPerPlugin=2000
 - **信任**：dev 插件仍走同一信任模型；代码变化会改变内容指纹 → 需重新确认授权；握手/日志不受影响。
 - **RPC 追踪**：`--plugin-trace` 或环境变量 `XPR_TRACE=1` 开启；插件日志写入 `[trace]` 行——`← <method> (id=…)` 入站请求、`→ <Host*> #callId` 出站请求（UiAction / PanelPull / CommandInvoke / CapabilityInvoke / PipelineInvoke）、`✓/✗ callId=…` 完成（插件管理面板的日志区可见）。
 - **`sdk/xpr-sim.cjs`**：Node 版宿主模拟器（握手 / HostEvent / HostPipelineInvoke / HostCommandInvoke / HostCapabilityInvoke），`xprpack --watch` 见 sdk README。
+
+## 客户端验签与发布者信任（P1 §3.5，2026-12-20 补）
+
+- `src/core/Ed25519.*`：RFC 8032 Ed25519 验签（5x51-bit limb 实现；SHA-512 用 `QCryptographicHash::Sha512`），
+  与 `sdk/xprpack.cjs`、安装器 C# 实现同算法；单测覆盖 RFC 8032 官方向量（空消息、2 字节消息、篡改签名/消息、非法长度）。
+- `Core/PluginPackage`（`src/core/PluginPackage.*`）：
+  - `readHeader` 解析 reserved 区（272..383）签名：`XSIG` | alg=1(Ed25519) | pad3 | pub32(280) | sig64(312) | pad8；
+    签名输入 = 整文件字节但 reserved 112 字节清零；`PluginPackageHeader` 新增
+    `signaturePresent / signatureValid / publisherKeyId / publisherPublicKeyHex / signatureError`。
+  - `install`：带签名但验签失败的包**拒绝安装**（错误含「签名无效」）；结构校验（payload SHA-256、清单哈希等）照旧先行；
+    未签名包仍允许（兼容旧包）。
+  - 顺带补齐 `flags` bit1 的 **AES-256-CBC 加密 payload 解密**（Windows CNG `BCrypt`，链接 `-lbcrypt`）：
+    `payload = IV(16) || AES-256-CBC(PKCS7(zlib 流))`，key = SHA-256("TYChat/XPRPLUG/v1/7f3a9c2e5b1d4f80")——
+    此前客户端只认未加密旧包，xprpack 默认加密的新包装不进客户端；现在 bit1=1 与 bit1=0 都支持。
+- `src/core/PublisherTrust.*`：发布者信任记录（QSettings，键 `publisherTrust/<keyId>` = 公钥 hex；
+  `isTrusted/trust/untrust/list`）。keyId = SHA-256(公钥) 前 16 hex（小写）。
+- 客户端「插件管理」面板（`src/ui/PluginManagerPanel.*`）新增：
+  - **「安装插件包…」**：选 `.xprplugin` → `PluginPackage::readHeader` 验签：
+    - 签名无效 → 弹「签名无效」拒绝安装；
+    - 未签名 → 警告「未签名，无法验证发布者」，可选「仍要安装 / 取消」；
+    - 签名有效且发布者未信任 → 弹出「信任此发布者？」（显示 keyId 与公钥 hex），
+      按钮「信任此发布者并安装 / 仅本次安装 / 取消」；信任后写入 `PublisherTrust`，同 keyId 后续版本直接通过（每次仍验签）；
+    - 已有同 id 插件 → 确认覆盖（备份到 `.backups`）；安装前停止运行中的同 id 插件；安装后刷新列表并 `scanAsync`。
+  - **「发布者信任…」**：列出已信任发布者（keyId + 公钥前 16 位），可撤销信任。
+- 测试：`tests/test_ed25519.cpp`（41 项，含 RFC 向量、`PluginPackage` 对签名/坏签名/未签名/篡改包的处理、
+  `PublisherTrust` 读写）；`sdk/xprpack.cjs` 生成的默认加密签名包作为夹具已实测通过。

@@ -40,6 +40,8 @@ private slots:
     void onBackup();
     void onRestore();
     void onOpenDir();
+    void onInstallPackage();
+    void onManagePublishers();
     void onStart();
     void onManageTrust();
     void onSettings();
@@ -74,6 +76,8 @@ private:
     QPushButton *m_backupBtn = nullptr;
     QPushButton *m_restoreBtn = nullptr;
     QPushButton *m_openBtn = nullptr;
+    QPushButton *m_installPkgBtn = nullptr;
+    QPushButton *m_publishersBtn = nullptr;
 
     // ---- 运行控制（M0.5）----
     QPushButton *m_startBtn = nullptr;

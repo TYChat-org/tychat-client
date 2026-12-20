@@ -21,6 +21,13 @@ struct PluginPackageHeader
     QByteArray manifestSha256;  // 32 字节原始（plugin.json 原始字节的 SHA-256）
     quint32 fileCount = 0;
     quint32 headerCrc32 = 0;
+
+    // reserved 区（272..383）的可选发布者签名（XSIG / Ed25519，见 protocol docs §1.1）
+    bool signaturePresent = false;   // reserved 区带 XSIG 魔数
+    bool signatureValid = false;     // 带签名且验签通过
+    QString publisherKeyId;          // SHA-256(公钥) 前 16 hex（小写）
+    QString publisherPublicKeyHex;   // 32 字节公钥 hex（小写）
+    QString signatureError;          // signaturePresent && !signatureValid 时的原因
 };
 
 /**

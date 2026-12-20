@@ -3,6 +3,8 @@
 #include "ui/PluginConfigDialog.h"
 
 #include "ui/PluginTrust.h"
+#include "core/PluginPackage.h"
+#include "core/PublisherTrust.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -129,7 +131,11 @@ void PluginManagerPanel::buildUi()
 
     auto *btnRow2 = new QHBoxLayout();
     m_openBtn = new QPushButton(QStringLiteral("打开目录"), this);
+    m_installPkgBtn = new QPushButton(QStringLiteral("安装插件包…"), this);
+    m_publishersBtn = new QPushButton(QStringLiteral("发布者信任…"), this);
     btnRow2->addWidget(m_openBtn);
+    btnRow2->addWidget(m_installPkgBtn);
+    btnRow2->addWidget(m_publishersBtn);
     btnRow2->addStretch();
     root->addLayout(btnRow2);
 
@@ -155,6 +161,8 @@ void PluginManagerPanel::buildUi()
     connect(m_backupBtn, &QPushButton::clicked, this, &PluginManagerPanel::onBackup);
     connect(m_restoreBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestore);
     connect(m_openBtn, &QPushButton::clicked, this, &PluginManagerPanel::onOpenDir);
+    connect(m_installPkgBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstallPackage);
+    connect(m_publishersBtn, &QPushButton::clicked, this, &PluginManagerPanel::onManagePublishers);
     connect(m_startBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStart);
     connect(m_stopBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStop);
     connect(m_restartBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestart);
@@ -546,6 +554,130 @@ void PluginManagerPanel::onBackup()
 
     QMessageBox::information(this, QStringLiteral("备份完成"),
                              QStringLiteral("已备份到：\n") + dest);
+}
+
+void PluginManagerPanel::onInstallPackage()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择 .xprplugin 插件包"), QString(),
+        QStringLiteral("TYChat 插件包 (*.xprplugin)"));
+    if (path.isEmpty()) return;
+
+    PluginPackageHeader hdr;
+    QString err;
+    if (!PluginPackage::readHeader(path, &hdr, &err)) {
+        QMessageBox::warning(this, QStringLiteral("安装插件包"),
+                             QStringLiteral("无法读取插件包：\n%1").arg(err));
+        return;
+    }
+    if ((hdr.flags & 1u) != 0) {
+        QMessageBox::warning(this, QStringLiteral("安装插件包"),
+                             QStringLiteral("这是服务端插件包，不能在客户端安装。"));
+        return;
+    }
+
+    if (hdr.signaturePresent && !hdr.signatureValid) {
+        QMessageBox::critical(this, QStringLiteral("签名无效"),
+                              QStringLiteral("插件包签名无效（包可能被篡改，或不是该发布者签发的），已拒绝安装。\n\n%1")
+                                  .arg(hdr.signatureError));
+        return;
+    }
+    if (!hdr.signaturePresent) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Warning);
+        box.setWindowTitle(QStringLiteral("未签名的插件包"));
+        box.setText(QStringLiteral("插件包“%1” %2 未签名，无法验证发布者。\n\n仍要安装吗？")
+                        .arg(hdr.pluginName, hdr.pluginVersion));
+        box.setInformativeText(QStringLiteral("未签名包可能来自任意来源；仅在信任其来源时继续。"));
+        QPushButton *yesBtn = box.addButton(QStringLiteral("仍要安装"), QMessageBox::AcceptRole);
+        QPushButton *noBtn = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+        box.setDefaultButton(noBtn);
+        box.setEscapeButton(noBtn);
+        box.exec();
+        if (box.clickedButton() != yesBtn) return;
+    } else if (!PublisherTrust::isTrusted(hdr.publisherKeyId)) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(QStringLiteral("信任此发布者？"));
+        box.setText(QStringLiteral("此插件包由尚未信任的发布者签名：\n\n插件：%1 %2\n发布者指纹（keyId）：%3\n公钥：%4")
+                        .arg(hdr.pluginName, hdr.pluginVersion, hdr.publisherKeyId, hdr.publisherPublicKeyHex));
+        box.setInformativeText(QStringLiteral("信任此发布者后，其签名的后续版本会自动通过（每次仍会校验签名）。"));
+        QPushButton *trustBtn = box.addButton(QStringLiteral("信任此发布者并安装"), QMessageBox::AcceptRole);
+        QPushButton *onceBtn = box.addButton(QStringLiteral("仅本次安装"), QMessageBox::ActionRole);
+        QPushButton *cancelBtn = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+        Q_UNUSED(onceBtn);
+        box.setDefaultButton(trustBtn);
+        box.setEscapeButton(cancelBtn);
+        box.exec();
+        if (box.clickedButton() == cancelBtn) return;
+        if (box.clickedButton() == trustBtn) {
+            if (!PublisherTrust::trust(hdr.publisherKeyId, hdr.publisherPublicKeyHex)) {
+                QMessageBox::warning(this, QStringLiteral("发布者信任"),
+                                     QStringLiteral("无法保存发布者信任记录（QSettings 写入失败）。"));
+                return;
+            }
+        }
+    }
+
+    const QString base = pluginBaseDir();
+    if (QFileInfo::exists(base + QLatin1Char('/') + hdr.pluginId)) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(QStringLiteral("覆盖安装"));
+        box.setText(QStringLiteral("插件 %1 已存在。\n覆盖安装会把旧版本备份到 .backups，是否继续？").arg(hdr.pluginId));
+        QPushButton *yesBtn = box.addButton(QStringLiteral("覆盖安装"), QMessageBox::AcceptRole);
+        QPushButton *noBtn = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+        box.setDefaultButton(noBtn);
+        box.setEscapeButton(noBtn);
+        box.exec();
+        if (box.clickedButton() != yesBtn) return;
+    }
+
+    QString id;
+    const bool ok = PluginPackage::install(
+        path, base, true, &id, &err,
+        [this](const QString &pluginId, QString *stopErr) {
+            if (m_mgr) m_mgr->stop(pluginId);
+            if (stopErr) stopErr->clear();
+            return true;
+        });
+    if (!ok) {
+        QMessageBox::warning(this, QStringLiteral("安装插件包失败"), err);
+        return;
+    }
+    m_hint->setText(QStringLiteral("已安装插件包：%1").arg(id));
+    refresh();
+    QMessageBox::information(this, QStringLiteral("安装完成"),
+                             QStringLiteral("插件 %1 已安装到 %2。\n重启 TYChat 后生效。").arg(id, base));
+}
+
+void PluginManagerPanel::onManagePublishers()
+{
+    const auto list = PublisherTrust::list();
+    if (list.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("信任的发布者"),
+                                 QStringLiteral("还没有信任任何发布者。\n安装带签名的插件包时可以选择“信任此发布者”。"));
+        return;
+    }
+    QStringList items;
+    QStringList ids;
+    for (const auto &p : list) {
+        ids.append(p.first);
+        items.append(QStringLiteral("%1   公钥 %2…").arg(p.first, p.second.left(16)));
+    }
+    bool ok = false;
+    const QString pick = QInputDialog::getItem(
+        this, QStringLiteral("信任的发布者"),
+        QStringLiteral("已信任的发布者（选择一项可撤销信任）："), items, 0, false, &ok);
+    if (!ok || pick.isEmpty()) return;
+    const int idx = items.indexOf(pick);
+    if (idx < 0 || idx >= ids.size()) return;
+    const int r = QMessageBox::question(this, QStringLiteral("撤销发布者信任"),
+                                        QStringLiteral("撤销对发布者 %1 的信任？\n撤销后，其插件包再安装时会重新询问。").arg(ids.at(idx)),
+                                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (r != QMessageBox::Yes) return;
+    PublisherTrust::untrust(ids.at(idx));
+    m_hint->setText(QStringLiteral("已撤销发布者信任：%1").arg(ids.at(idx)));
 }
 
 void PluginManagerPanel::onRestore()

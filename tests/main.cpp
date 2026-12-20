@@ -17,6 +17,7 @@ int runM3Tests();
 int runM4Tests();
 int runM45Tests();
 int runPluginPackageTests();
+int runEd25519Tests();
 int runFileClientTests();
 int runRenderTests();
 
@@ -45,6 +46,7 @@ int main(int argc, char **argv)
     failures += runM4Tests();
     failures += runM45Tests();
     failures += runPluginPackageTests();
+    failures += runEd25519Tests();
     failures += runFileClientTests();
     failures += runRenderTests();
 

@@ -1,4 +1,8 @@
 #include "core/PluginPackage.h"
+#include "core/Ed25519.h"
+
+#include <windows.h>
+#include <bcrypt.h>
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -79,6 +83,50 @@ quint32 crc32(const QByteArray &b, int len)
     quint32 c = 0xffffffffu;
     for (int i = 0; i < len; ++i) c = table[(c ^ quint8(b.at(i))) & 0xff] ^ (c >> 8);
     return c ^ 0xffffffffu;
+}
+
+// flags bit1：payload = IV(16) || AES-256-CBC(PKCS7(zlib 流))。
+// 密钥 = SHA-256("TYChat/XPRPLUG/v1/7f3a9c2e5b1d4f80")（与 sdk/xprpack.cjs、安装器一致）。
+// 这是混淆级保护（密钥内置），不是安全边界。用 Windows CNG BCrypt 解密（客户端仅 Windows）。
+bool decryptPayloadAesCbc(const QByteArray &payload, QByteArray *out, QString *error)
+{
+    if (payload.size() < 32 || ((payload.size() - 16) % 16) != 0) {
+        if (error) *error = QStringLiteral("加密 payload 长度非法（需要 IV 16 字节 + AES-CBC 密文）");
+        return false;
+    }
+    const QByteArray iv = payload.left(16);
+    const QByteArray ct = payload.mid(16);
+    const QByteArray key = QCryptographicHash::hash(
+        QByteArrayLiteral("TYChat/XPRPLUG/v1/7f3a9c2e5b1d4f80"), QCryptographicHash::Sha256);
+    if (key.size() != 32) {
+        if (error) *error = QStringLiteral("内部错误：派生解密密钥失败");
+        return false;
+    }
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    BCRYPT_KEY_HANDLE hKey = nullptr;
+    bool ok = false;
+    do {
+        if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0) < 0) break;
+        if (BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_CBC,
+                              sizeof(BCRYPT_CHAIN_MODE_CBC), 0) < 0) break;
+        if (BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0, (PUCHAR)key.constData(),
+                                       (ULONG)key.size(), 0) < 0) break;
+        QByteArray plain;
+        plain.resize(ct.size());
+        ULONG got = 0;
+        const NTSTATUS st = BCryptDecrypt(hKey, (PUCHAR)ct.constData(), (ULONG)ct.size(), nullptr,
+                                          (PUCHAR)iv.constData(), (ULONG)iv.size(),
+                                          (PUCHAR)plain.data(), (ULONG)plain.size(),
+                                          &got, BCRYPT_BLOCK_PADDING);
+        if (st < 0) break;
+        plain.resize(int(got));
+        *out = plain;
+        ok = true;
+    } while (false);
+    if (hKey) BCryptDestroyKey(hKey);
+    if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
+    if (!ok && error) *error = QStringLiteral("payload 解密失败（加密格式或密钥不匹配）");
+    return ok;
 }
 
 bool isValidId(const QString &id)
@@ -271,6 +319,38 @@ bool PluginPackage::readHeader(const QString &path, PluginPackageHeader *out, QS
         return false;
     }
 
+    // ---- 可选发布者签名（reserved 区：XSIG | alg=1(Ed25519) | pad3 | pub32(280) | sig64(312) | pad8）----
+    // 签名输入 = 整个文件字节，但 reserved 112 字节（272..383）清零。未签名（无 XSIG）仍合法（兼容旧包）。
+    if (h.mid(272, 4) == QByteArrayLiteral("XSIG")) {
+        hdr.signaturePresent = true;
+        const quint8 alg = quint8(h.at(276));
+        hdr.publisherPublicKeyHex = QString::fromLatin1(h.mid(280, 32).toHex());
+        hdr.publisherKeyId = QString::fromLatin1(
+            QCryptographicHash::hash(h.mid(280, 32), QCryptographicHash::Sha256).toHex().left(16));
+        if (alg != 1) {
+            hdr.signatureValid = false;
+            hdr.signatureError = QStringLiteral("不支持的签名算法：%1").arg(alg);
+        } else {
+            QFile vf(path);
+            if (!vf.open(QIODevice::ReadOnly)) {
+                hdr.signatureValid = false;
+                hdr.signatureError = QStringLiteral("无法读取文件进行签名验证");
+            } else {
+                const QByteArray all = vf.readAll();
+                if (all.size() < 384) {
+                    hdr.signatureValid = false;
+                    hdr.signatureError = QStringLiteral("文件太小，无法验证签名");
+                } else {
+                    QByteArray msg = all;
+                    for (int i = 272; i < 384; ++i) msg[i] = 0;
+                    const bool ok = ed25519Verify(h.mid(280, 32), msg, h.mid(312, 64));
+                    hdr.signatureValid = ok;
+                    if (!ok) hdr.signatureError = QStringLiteral("签名验证失败（包内容被改动，或不是该发布者签发的）");
+                }
+            }
+        }
+    }
+
     if (out) *out = hdr;
     return true;
 }
@@ -285,6 +365,12 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
     // 客户端安装路径只接受客户端插件包（flags bit0 = 0）；服务端包交给安装管理器
     if ((hdr.flags & 1u) != 0) {
         setError(error, QStringLiteral("这是服务端插件包，不能在客户端安装"));
+        return false;
+    }
+
+    // 带签名但验签失败：拒绝安装（未签名包仍允许，兼容旧包）
+    if (hdr.signaturePresent && !hdr.signatureValid) {
+        setError(error, QStringLiteral("签名无效（包可能被篡改或不是该发布者签发的），拒绝安装：%1").arg(hdr.signatureError));
         return false;
     }
 
@@ -309,15 +395,21 @@ bool PluginPackage::install(const QString &packagePath, const QString &pluginBas
         return false;
     }
 
+    // flags bit1=1：payload 是 IV(16) + AES-256-CBC 密文（解出 zlib 流）；bit1=0：payload 直接是 zlib 流。
+    QByteArray zStream = payload;
+    if ((hdr.flags & 2u) != 0) {
+        if (!decryptPayloadAesCbc(payload, &zStream, error)) return false;
+    }
+
     // qUncompress 的输入约定：4 字节大端解压后大小 + zlib 流
     QByteArray z;
-    z.reserve(4 + payload.size());
+    z.reserve(4 + zStream.size());
     const quint32 n = hdr.archiveSize;
     z.append(char((n >> 24) & 0xff));
     z.append(char((n >> 16) & 0xff));
     z.append(char((n >> 8) & 0xff));
     z.append(char(n & 0xff));
-    z.append(payload);
+    z.append(zStream);
 
     const QByteArray archive = qUncompress(z);
     if (archive.isEmpty() || quint32(archive.size()) != hdr.archiveSize) {
