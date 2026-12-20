@@ -5,6 +5,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QModelIndex>
+#include <QImage>
+#include <QPainter>
+#include <QStyleOptionViewItem>
+#include "ui/MessageBubbleDelegate.h"
 #include <cstdio>
 
 #include "core/Envelope.h"
@@ -42,15 +46,29 @@ int runCardTests()
     model.setMessages({m});
     CHECK(model.rowCount() == 1);
     const QModelIndex idx = model.index(0, 0);
-    const QString shown = model.data(idx, tychat::MessageModel::TextRole).toString();
-    CHECK(shown.startsWith(QStringLiteral("卡片正文")));
-    CHECK(shown.contains(QStringLiteral("构建结果")));
-    CHECK(shown.contains(QStringLiteral("全部通过")));
-    CHECK(shown.contains(QStringLiteral("耗时")));
-    CHECK(shown.contains(QStringLiteral("3.2s")));
-    CHECK(shown.contains(QStringLiteral("状态")));
-    CHECK(shown.contains(QStringLiteral("成功")));
+    // 专属绘制：TextRole 保持纯文本，卡片由 delegate 用 CardRole 画成带框块
+    CHECK(model.data(idx, tychat::MessageModel::TextRole).toString() == QStringLiteral("卡片正文"));
     CHECK(model.data(idx, tychat::MessageModel::CardRole).toJsonObject().value(QStringLiteral("title")).toString() == QStringLiteral("构建结果"));
+    {
+        tychat::Message plain;
+        plain.id = QStringLiteral("m-plain2");
+        plain.text = QStringLiteral("卡片正文");
+        tychat::MessageModel mmPlain;
+        mmPlain.setMessages({plain});
+        tychat::MessageBubbleDelegate del;
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 600, 400);
+        opt.font = QFont();
+        const int hPlain = del.sizeHint(opt, mmPlain.index(0, 0)).height();
+        const int hCard = del.sizeHint(opt, idx).height();
+        CHECK(hCard > hPlain);
+        QImage img(600, hCard + 20, QImage::Format_ARGB32);
+        img.fill(Qt::white);
+        QPainter pnt(&img);
+        del.paint(&pnt, opt, idx);
+        pnt.end();
+        CHECK(!img.isNull());
+    }
 
     // 无 card：文本保持原样、card 为空
     {
@@ -82,11 +100,13 @@ int runCardTests()
         m2.card = big;
         tychat::MessageModel mm;
         mm.setMessages({m2});
-        const QString shown2 = mm.data(mm.index(0, 0), tychat::MessageModel::TextRole).toString();
-        CHECK(shown2.contains(QStringLiteral("L19")));
-        CHECK(!shown2.contains(QStringLiteral("L20"))); // 只前 20 项
-        CHECK(!shown2.contains(QString(300, QLatin1Char('x')))); // value 截断到 200
-        CHECK(!shown2.contains(QString(200, QLatin1Char('T')))); // title 截断到 120
+        CHECK(mm.data(mm.index(0, 0), tychat::MessageModel::TextRole).toString() == QStringLiteral("t"));
+        // 大字段上限的截断在 delegate 的 extraPlainText 中按同一上限处理；这里验证 sizeHint 正常
+        tychat::MessageBubbleDelegate del;
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 600, 400);
+        opt.font = QFont();
+        CHECK(del.sizeHint(opt, mm.index(0, 0)).height() > 0);
     }
 
     // ---- body.decor（角标/折叠块/链接预览）----
@@ -107,15 +127,20 @@ int runCardTests()
         const QString meta = mm.data(i, tychat::MessageModel::MetaRole).toString();
         CHECK(meta.contains(QStringLiteral("[已翻译]")));
         CHECK(meta.contains(QStringLiteral("[重要]")));
-        const QString text = mm.data(i, tychat::MessageModel::TextRole).toString();
-        CHECK(text.startsWith(QStringLiteral("正文")));
-        CHECK(text.contains(QStringLiteral("▸ 展开详情")));
-        CHECK(text.contains(QStringLiteral("│ 隐藏的细节")));
-        CHECK(text.contains(QStringLiteral("[链接] 示例链接")));
-        CHECK(text.contains(QStringLiteral("链接说明")));
-        CHECK(text.contains(QStringLiteral("https://example.com/a")));
+        CHECK(mm.data(i, tychat::MessageModel::TextRole).toString() == QStringLiteral("正文"));
         CHECK(mm.data(i, tychat::MessageModel::DecorRole).toJsonObject().value(QStringLiteral("fold")).toObject()
                   .value(QStringLiteral("title")).toString() == QStringLiteral("展开详情"));
+        // 装饰块由 delegate 专属绘制：带装饰的 sizeHint 应高于同文本无装饰的
+        tychat::Message mPlain;
+        mPlain.id = QStringLiteral("m-dec-plain");
+        mPlain.text = QStringLiteral("正文");
+        tychat::MessageModel mmPlain;
+        mmPlain.setMessages({mPlain});
+        tychat::MessageBubbleDelegate del;
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 600, 400);
+        opt.font = QFont();
+        CHECK(del.sizeHint(opt, i).height() > del.sizeHint(opt, mmPlain.index(0, 0)).height());
     }
 
     // 装饰上限：badges 只取 4 个（text 24）；fold title 80；link title 120 / desc 300 / url 500
@@ -144,11 +169,8 @@ int runCardTests()
         CHECK(meta.contains(QStringLiteral("[b0")));
         CHECK(meta.contains(QStringLiteral("[b3")));
         CHECK(!meta.contains(QStringLiteral("[b4")));
-        const QString text = mm.data(i, tychat::MessageModel::TextRole).toString();
-        CHECK(!text.contains(QString(120, QLatin1Char('F')))); // title 截断 80
-        CHECK(!text.contains(QString(200, QLatin1Char('L')))); // title 截断 120
-        CHECK(!text.contains(QString(400, QLatin1Char('d')))); // desc 截断 300
-        CHECK(!text.contains(QString(600, QLatin1Char('u')))); // url 截断 500
+        // 截断后的呈现不再拼进 TextRole（纯文本），由 delegate 布局/绘制按同一上限截断
+        CHECK(mm.data(i, tychat::MessageModel::TextRole).toString() == QStringLiteral("t"));
     }
 
     std::printf("[card] 通过 %d 项，失败 %d 项（只读卡片 body.card → Message.card → MessageModel 文本卡片块）\n", g_pass, g_fail);

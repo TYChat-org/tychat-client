@@ -35,6 +35,11 @@ private:
         QRectF avatar;
         QRectF meta;
         QSizeF textSize;
+        // 卡片/装饰附加块（只读）：外框 + 文本区 + 尺寸
+        bool hasExtra = false;
+        QRectF extraBox;
+        QRectF extraText;
+        QSizeF extraSize;
         qreal totalHeight = 0;
         bool mine = false;
     };

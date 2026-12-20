@@ -2,6 +2,8 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QFontMetricsF>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTextDocument>
@@ -48,6 +50,60 @@ QString avatarLetter(const QString &name)
 
 } // namespace
 
+constexpr qreal kCardPad = 6.0;
+constexpr qreal kCardGap = 6.0;
+
+// 卡片/装饰的唯一纯文本呈现（delegate 的布局与绘制共用；上限与 MessageModel 一致）
+QString extraPlainText(const QJsonObject &card, const QJsonObject &decor)
+{
+    QString out;
+    if (!card.isEmpty()) {
+        const QString title = card.value(QStringLiteral("title")).toString().trimmed().left(120);
+        const QString body = card.value(QStringLiteral("body")).toString().trimmed().left(4000);
+        if (!title.isEmpty()) out += title + QLatin1Char('\n');
+        if (!body.isEmpty()) out += body + QLatin1Char('\n');
+        const QJsonArray fields = card.value(QStringLiteral("fields")).toArray();
+        const int n = qMin(fields.size(), 20);
+        for (int i = 0; i < n; ++i) {
+            const QJsonObject fo = fields.at(i).toObject();
+            const QString label = fo.value(QStringLiteral("label")).toString().left(40);
+            const QString value = fo.value(QStringLiteral("value")).toString().left(200);
+            out += label + QStringLiteral("：") + value + QLatin1Char('\n');
+        }
+    }
+    if (!decor.isEmpty()) {
+        const QJsonObject fold = decor.value(QStringLiteral("fold")).toObject();
+        if (!fold.isEmpty()) {
+            const QString title = fold.value(QStringLiteral("title")).toString().trimmed().left(80);
+            const QString text = fold.value(QStringLiteral("text")).toString().trimmed().left(4000);
+            if (!title.isEmpty() || !text.isEmpty()) {
+                out += QStringLiteral("▸ ") + title + QLatin1Char('\n');
+                for (const QString &line : text.split(QLatin1Char('\n')))
+                    out += QStringLiteral("│ ") + line + QLatin1Char('\n');
+            }
+        }
+        const QJsonObject lp = decor.value(QStringLiteral("linkPreview")).toObject();
+        if (!lp.isEmpty()) {
+            const QString title = lp.value(QStringLiteral("title")).toString().trimmed().left(120);
+            const QString desc = lp.value(QStringLiteral("description")).toString().trimmed().left(300);
+            const QString url = lp.value(QStringLiteral("url")).toString().trimmed().left(500);
+            if (!title.isEmpty() || !url.isEmpty()) {
+                out += QStringLiteral("[链接] ") + title + QLatin1Char('\n');
+                if (!desc.isEmpty()) out += QStringLiteral("  ") + desc + QLatin1Char('\n');
+                if (!url.isEmpty()) out += QStringLiteral("  ") + url + QLatin1Char('\n');
+            }
+        }
+    }
+    return out.trimmed();
+}
+
+QFont extraFontFor(const QFont &base)
+{
+    QFont f = base;
+    f.setPointSizeF(qMax(8.0, base.pointSizeF() - 0.5));
+    return f;
+}
+
 MessageBubbleDelegate::Layout MessageBubbleDelegate::computeLayout(
     const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
@@ -83,8 +139,29 @@ MessageBubbleDelegate::Layout MessageBubbleDelegate::computeLayout(
     const QSizeF textSize(textW, doc.size().height());
     L.textSize = textSize;
 
-    const qreal bubbleW = qMax<qreal>(kMinBubbleWidth, textSize.width() + kPadX * 2);
-    const qreal bubbleH = textSize.height() + kPadY * 2;
+    // 只读卡片 / 渲染装饰：独立带框文本块（不再拼进 TextRole）
+    const QJsonObject card = index.data(MessageModel::CardRole).toJsonObject();
+    const QJsonObject decor = index.data(MessageModel::DecorRole).toJsonObject();
+    const QString extraPlain = extraPlainText(card, decor);
+    QSizeF extraSize;
+    if (!extraPlain.isEmpty()) {
+        QTextDocument edoc;
+        edoc.setDefaultFont(extraFontFor(bodyFont));
+        edoc.setDocumentMargin(0);
+        edoc.setPlainText(extraPlain);
+        edoc.setTextWidth(-1);
+        const qreal ew = qBound<qreal>(120.0, edoc.idealWidth(), qMin<qreal>(maxTextW, 320.0));
+        edoc.setTextWidth(ew);
+        extraSize = QSizeF(ew, edoc.size().height());
+        L.hasExtra = true;
+        L.extraSize = extraSize;
+    }
+
+    const qreal contentW = qMax(textSize.width(), L.hasExtra ? extraSize.width() + kCardPad * 2 : 0.0);
+    const qreal bubbleW = qMax<qreal>(kMinBubbleWidth, contentW + kPadX * 2);
+    const qreal bubbleH = textSize.height()
+                        + (L.hasExtra ? kCardGap + extraSize.height() + kCardPad * 2 : 0.0)
+                        + kPadY * 2;
 
     const qreal top = kMetaHeight + kMetaGap;
     const qreal right = viewW - kSideMargin;
@@ -100,6 +177,12 @@ MessageBubbleDelegate::Layout MessageBubbleDelegate::computeLayout(
 
     L.text = QRectF(L.bubble.left() + kPadX, L.bubble.top() + kPadY, textSize.width(),
                     textSize.height());
+    if (L.hasExtra) {
+        L.extraBox = QRectF(L.bubble.left() + kPadX, L.text.bottom() + kCardGap,
+                            extraSize.width() + kCardPad * 2, extraSize.height() + kCardPad * 2);
+        L.extraText = QRectF(L.extraBox.left() + kCardPad, L.extraBox.top() + kCardPad,
+                             extraSize.width(), extraSize.height());
+    }
     L.meta = QRectF(L.bubble.left(), 0, qMax<qreal>(bubbleW, 120.0), kMetaHeight);
 
     // 待发送 / 失败时底部要多留一行状态文字，否则会被下一条消息压住
@@ -192,6 +275,33 @@ void MessageBubbleDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
     ctx.clip = QRectF(0, 0, L.textSize.width(), L.textSize.height());
     doc.documentLayout()->draw(painter, ctx);
     painter->restore();
+
+    // ---- 只读卡片 / 渲染装饰（带框块）----
+    if (L.hasExtra) {
+        const QJsonObject eCard = index.data(MessageModel::CardRole).toJsonObject();
+        const QJsonObject eDecor = index.data(MessageModel::DecorRole).toJsonObject();
+        const QString ePlain = extraPlainText(eCard, eDecor);
+        QFont eFont = option.font;
+        eFont.setPointSizeF(qMax(8.0, option.font.pointSizeF() - 0.5));
+        QTextDocument edoc;
+        edoc.setDefaultFont(eFont);
+        edoc.setDocumentMargin(0);
+        edoc.setPlainText(ePlain);
+        edoc.setTextWidth(L.extraSize.width());
+
+        painter->save();
+        QPen boxPen(c.textDim);
+        boxPen.setWidthF(1.0);
+        painter->setPen(boxPen);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRoundedRect(L.extraBox, 6.0, 6.0);
+        painter->translate(L.extraText.topLeft());
+        QAbstractTextDocumentLayout::PaintContext ectx;
+        ectx.palette.setColor(QPalette::Text, bodyColor);
+        ectx.clip = QRectF(0, 0, L.extraSize.width(), L.extraSize.height());
+        edoc.documentLayout()->draw(painter, ectx);
+        painter->restore();
+    }
 
     // ---- 发送状态 ----
     if (status == 0 /*Pending*/ || status == 2 /*Failed*/) {
