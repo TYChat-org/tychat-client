@@ -1928,7 +1928,7 @@ void MainWindow::onComposeCard()
     QJsonObject card;
     if (!title.isEmpty()) card.insert(QStringLiteral("title"), title);
     if (!fields.isEmpty()) card.insert(QStringLiteral("fields"), fields);
-    const QString msgText = text.isEmpty() ? title : text;
+    const QString msgText = text.isEmpty() ? (title.isEmpty() ? QStringLiteral("（卡片）") : title) : text;
     sendTextNow(msgText, isCard ? card : QJsonObject());
 }
 
