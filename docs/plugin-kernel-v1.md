@@ -716,3 +716,20 @@ maxLinesPerPlugin=2000
   - **「发布者信任…」**：列出已信任发布者（keyId + 公钥前 16 位），可撤销信任。
 - 测试：`tests/test_ed25519.cpp`（41 项，含 RFC 向量、`PluginPackage` 对签名/坏签名/未签名/篡改包的处理、
   `PublisherTrust` 读写）；`sdk/xprpack.cjs` 生成的默认加密签名包作为夹具已实测通过。
+
+## 客户端插件源 / 检查更新 / 更新 / 回滚（P1 §3.5 补完，2026-12-20）
+
+- 新模块 `src/core/PluginSource.*`：
+  - 插件源：本地目录（含 `index.json`）、`index.json` 路径，或 `http(s)://` 基地址（末尾可带 `/index.json`）；
+    索引格式 `{"plugins":[{"id","version","file"}]}`。HTTP 用 `QNetworkAccessManager` 同步等待（30s 超时，重定向走 NoLessSafeRedirectPolicy）。
+  - `fetchIndex / checkUpdates`：按 `index.json` 与本地 `<appDir>/ExPlugin/<id>/plugin.json` 的版本对比，列出可更新/已是最新。
+  - `updateFromSource(id, source, ...)`：下载/读取包到 `ExPlugin/.update-tmp` → `PluginPackage::readHeader` 校验 →
+    **必须签名有效**（未签名/坏签名拒绝）→ 发布者已受信任（`PublisherTrust::isTrusted`）→ 与 `PublisherTrust::installedPublisher(id)` 记录一致（不一致拒绝「发布者不一致」）→
+    `PluginPackage::install(..., overwrite=true)`（覆盖前自动备份旧目录到 `.backups/<id>-<时间戳>`）→ 记录发布者。
+  - `rollbackPlugin(id, ...)`：取 `.backups` 下 `<id>-<时间戳>*` 名字序最新的目录；先把当前版本再备份一份（因此重复回滚会在两版间切换），再整体替换插件目录；返回还原后的 `plugin.json` 版本。
+  - 已装插件的发布者记录：`PublisherTrust::rememberPluginPublisher(id, keyId)`（QSettings `pluginPublisher/<id>`），
+    在面板「安装插件包…」安装成功（签名有效）后写入。
+- 插件管理面板新增按钮行：**「插件源…」**（输入并保存源）、**「检查更新…」**（列出可更新/最新；询问后逐个更新并汇总成功/失败）、**「回滚上一版」**（对当前选中插件的最近备份回滚，先停止运行中的插件）。
+- 单测：`tests/test_pluginsource.cpp`（43 项：本地目录源、index 解析、checkUpdates、更新 1.0.0→1.1.0、未签名源拒绝、未信任发布者拒绝、发布者不一致拒绝、回滚 1.1.0→1.0.0 与再回滚 1.1.0、无备份失败、源设置往返）。
+- 未自动测：HTTP 源分支（本机无服务端；已由 `OfficialPluginsSetup` 的 HTTP 源实测同格式覆盖）、GUI 按钮点击（代码层已编译）。
+- `tests/test_e2e_proc.cpp`（真进程命令→能力 e2e）在受限沙箱（QProcess 管道不可用）会打印跳过并返回 0，桌面/CI 下运行真实进程用例。

@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QProcess>
 #include <QEventLoop>
 #include <QTimer>
 #include <cstdio>
@@ -83,8 +84,24 @@ static bool waitUntil(const std::function<bool()> &cond, int ms = 8000)
     return cond();
 }
 
+static bool canSpawnE2E()
+{
+    QProcess probe;
+    probe.setProgram(QStringLiteral("C:/Windows/System32/cmd.exe"));
+    probe.setArguments({QStringLiteral("/c"), QStringLiteral("exit 0")});
+    probe.start();
+    const bool ok = probe.waitForStarted(2000);
+    if (ok) probe.waitForFinished(2000);
+    return ok;
+}
+
 int runE2EProcessTests()
 {
+    // 受限沙箱里 QProcess 管道建不起来（与 test_rpc.cpp 的 canSpawnProcess 同理）：跳过而不是判失败
+    if (!canSpawnE2E()) {
+        std::printf("[e2e-proc] 跳过（当前环境无法创建子进程管道，请在桌面环境复跑）\n");
+        return 0;
+    }
     const QString node = findNode();
     if (node.isEmpty()) {
         std::printf("[e2e-proc] 跳过（找不到 node.exe）\n");

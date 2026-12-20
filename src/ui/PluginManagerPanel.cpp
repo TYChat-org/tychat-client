@@ -5,6 +5,7 @@
 #include "ui/PluginTrust.h"
 #include "core/PluginPackage.h"
 #include "core/PublisherTrust.h"
+#include "core/PluginSource.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -18,6 +19,7 @@
 #include <QJsonObject>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTableWidget>
@@ -139,6 +141,17 @@ void PluginManagerPanel::buildUi()
     btnRow2->addStretch();
     root->addLayout(btnRow2);
 
+    // ---- 插件源 / 检查更新 / 回滚（§3.5）----
+    auto *btnRow3 = new QHBoxLayout();
+    m_sourceBtn = new QPushButton(QStringLiteral("插件源…"), this);
+    m_checkBtn = new QPushButton(QStringLiteral("检查更新…"), this);
+    m_rollbackBtn = new QPushButton(QStringLiteral("回滚上一版"), this);
+    btnRow3->addWidget(m_sourceBtn);
+    btnRow3->addWidget(m_checkBtn);
+    btnRow3->addWidget(m_rollbackBtn);
+    btnRow3->addStretch();
+    root->addLayout(btnRow3);
+
     // ---- 详情 ----
     m_detail = new QTextBrowser(this);
     m_detail->setMaximumHeight(150);
@@ -163,6 +176,9 @@ void PluginManagerPanel::buildUi()
     connect(m_openBtn, &QPushButton::clicked, this, &PluginManagerPanel::onOpenDir);
     connect(m_installPkgBtn, &QPushButton::clicked, this, &PluginManagerPanel::onInstallPackage);
     connect(m_publishersBtn, &QPushButton::clicked, this, &PluginManagerPanel::onManagePublishers);
+    connect(m_sourceBtn, &QPushButton::clicked, this, &PluginManagerPanel::onPluginSource);
+    connect(m_checkBtn, &QPushButton::clicked, this, &PluginManagerPanel::onCheckUpdates);
+    connect(m_rollbackBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRollback);
     connect(m_startBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStart);
     connect(m_stopBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStop);
     connect(m_restartBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestart);
@@ -645,6 +661,8 @@ void PluginManagerPanel::onInstallPackage()
         QMessageBox::warning(this, QStringLiteral("安装插件包失败"), err);
         return;
     }
+    if (hdr.signaturePresent && hdr.signatureValid)
+        PublisherTrust::rememberPluginPublisher(id, hdr.publisherKeyId);
     m_hint->setText(QStringLiteral("已安装插件包：%1").arg(id));
     refresh();
     QMessageBox::information(this, QStringLiteral("安装完成"),
@@ -678,6 +696,118 @@ void PluginManagerPanel::onManagePublishers()
     if (r != QMessageBox::Yes) return;
     PublisherTrust::untrust(ids.at(idx));
     m_hint->setText(QStringLiteral("已撤销发布者信任：%1").arg(ids.at(idx)));
+}
+
+void PluginManagerPanel::onPluginSource()
+{
+    bool ok = false;
+    const QString src = QInputDialog::getText(
+        this, QStringLiteral("插件源"),
+        QStringLiteral("插件源：本地目录（含 index.json）或 http(s) 基地址："),
+        QLineEdit::Normal, PluginSource::sourceUrl(), &ok);
+    if (!ok) return;
+    PluginSource::setSourceUrl(src.trimmed());
+    m_hint->setText(src.trimmed().isEmpty()
+                        ? QStringLiteral("已清空插件源。")
+                        : QStringLiteral("插件源已保存：%1").arg(src.trimmed()));
+}
+
+void PluginManagerPanel::onCheckUpdates()
+{
+    const QString source = PluginSource::sourceUrl();
+    if (source.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("检查更新"),
+                                 QStringLiteral("还没有设置插件源。请先点「插件源…」填写本地目录或 http(s) 基地址。"));
+        return;
+    }
+    QList<PluginSource::UpdateInfo> list;
+    QString err;
+    if (!PluginSource::checkUpdates(source, &list, &err)) {
+        QMessageBox::warning(this, QStringLiteral("检查更新"),
+                             QStringLiteral("检查更新失败：\n%1").arg(err));
+        return;
+    }
+    if (list.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("检查更新"), QStringLiteral("源里没有插件。"));
+        return;
+    }
+    QStringList lines;
+    int updatable = 0;
+    for (const PluginSource::UpdateInfo &u : list) {
+        if (u.hasUpdate) ++updatable;
+        lines.append(QStringLiteral("%1 %2：本地 %3 → 源 %4")
+                         .arg(u.hasUpdate ? QStringLiteral("可更新") : QStringLiteral("已是最新"),
+                              u.id, u.localVersion.isEmpty() ? QStringLiteral("(未安装)") : u.localVersion,
+                              u.remoteVersion));
+    }
+    QMessageBox::information(this, QStringLiteral("检查更新"), lines.join(QStringLiteral("\n")));
+    if (updatable == 0) return;
+    if (QMessageBox::question(this, QStringLiteral("检查更新"),
+                              QStringLiteral("发现 %1 个可更新插件，是否立即从源更新？\n"
+                                             "更新前会校验签名与发布者（需已受信任），旧版本备份到 .backups。")
+                                  .arg(updatable)) != QMessageBox::Yes) {
+        return;
+    }
+    QStringList done;
+    QStringList failed;
+    for (const PluginSource::UpdateInfo &u : list) {
+        if (!u.hasUpdate) continue;
+        QString ver;
+        QString e;
+        const bool ok = PluginSource::updateFromSource(
+            u.id, source, &ver, &e, [this](const QString &pid, QString *) {
+                if (m_mgr) m_mgr->stop(pid);
+                return true;
+            });
+        if (ok) done.append(QStringLiteral("%1 → %2").arg(u.id, ver));
+        else failed.append(QStringLiteral("%1：%2").arg(u.id, e));
+    }
+    refresh();
+    QString msg = done.isEmpty() ? QString() : QStringLiteral("已更新：\n%1").arg(done.join(QStringLiteral("\n")));
+    if (!failed.isEmpty()) {
+        if (!msg.isEmpty()) msg += QStringLiteral("\n\n");
+        msg += QStringLiteral("失败：\n%1").arg(failed.join(QStringLiteral("\n")));
+    }
+    QMessageBox::information(this, QStringLiteral("更新结果"), msg);
+}
+
+void PluginManagerPanel::onRollback()
+{
+    const QString id = currentPluginId();
+    if (id.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("回滚上一版"), QStringLiteral("请先在列表里选中要回滚的插件。"));
+        return;
+    }
+    const QStringList dirs = QDir(pluginBaseDir() + QStringLiteral("/.backups"))
+                                 .entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    QString newest;
+    for (const QString &d : dirs) {
+        if (d.startsWith(id + QLatin1Char('-'))) newest = d;
+    }
+    if (newest.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("回滚上一版"),
+                                 QStringLiteral("插件 %1 没有可回滚的备份（.backups 里找不到 %1-<时间戳>）。").arg(id));
+        return;
+    }
+    if (QMessageBox::question(this, QStringLiteral("回滚上一版"),
+                              QStringLiteral("把插件 %1 回滚到备份：%2？\n当前版本会先备份，随后旧版本目录替换当前插件。")
+                                  .arg(id, newest)) != QMessageBox::Yes) {
+        return;
+    }
+    QString ver;
+    QString err;
+    const bool ok = PluginSource::rollbackPlugin(
+        id, &ver, &err, [this](const QString &pid, QString *) {
+            if (m_mgr) m_mgr->stop(pid);
+            return true;
+        });
+    if (!ok) {
+        QMessageBox::warning(this, QStringLiteral("回滚失败"), err);
+        return;
+    }
+    refresh();
+    m_hint->setText(QStringLiteral("已回滚插件：%1 → %2").arg(id, ver));
+    QMessageBox::information(this, QStringLiteral("回滚完成"), QStringLiteral("已回滚 %1 → %2").arg(id, ver));
 }
 
 void PluginManagerPanel::onRestore()

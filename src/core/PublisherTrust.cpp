@@ -52,5 +52,20 @@ QList<QPair<QString, QString>> list()
     return out;
 }
 
+void rememberPluginPublisher(const QString &pluginId, const QString &keyId)
+{
+    if (pluginId.isEmpty()) return;
+    QSettings s;
+    s.setValue(QStringLiteral("pluginPublisher/") + pluginId, keyId);
+    s.sync();
+}
+
+QString installedPublisher(const QString &pluginId)
+{
+    if (pluginId.isEmpty()) return QString();
+    QSettings s;
+    return s.value(QStringLiteral("pluginPublisher/") + pluginId).toString();
+}
+
 } // namespace PublisherTrust
 } // namespace tychat

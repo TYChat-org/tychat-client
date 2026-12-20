@@ -42,6 +42,9 @@ private slots:
     void onOpenDir();
     void onInstallPackage();
     void onManagePublishers();
+    void onPluginSource();
+    void onCheckUpdates();
+    void onRollback();
     void onStart();
     void onManageTrust();
     void onSettings();
@@ -78,6 +81,9 @@ private:
     QPushButton *m_openBtn = nullptr;
     QPushButton *m_installPkgBtn = nullptr;
     QPushButton *m_publishersBtn = nullptr;
+    QPushButton *m_sourceBtn = nullptr;
+    QPushButton *m_checkBtn = nullptr;
+    QPushButton *m_rollbackBtn = nullptr;
 
     // ---- 运行控制（M0.5）----
     QPushButton *m_startBtn = nullptr;
