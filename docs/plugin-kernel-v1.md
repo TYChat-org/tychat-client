@@ -822,3 +822,12 @@ maxLinesPerPlugin=2000
 - `PluginManager` 构造时读环境变量 `TYCHAT_XPR`：等于 `"0"` → `m_disabled=true`；`scan()` 返回 0、`scanAsync()` 直接返回、`setDevDirs()` 忽略 → 不会扫描/加载任何插件。
 - 主程序其余路径不受影响：`commands()`/`messageActions()`/`plugins()` 为空，`runPipeline` 无参与者 → `pass` 放行，收发消息正常。
 - `PluginManager::isDisabled()` 可查询（测试 `tests/test_circuit.cpp`）。
+
+## ChatComposerToolbar 槽位渲染（2026-12-21）
+
+- 清单 `contributes.menus[]` 里 `slot: "ChatComposerToolbar"` 的项投影到 `PluginMenuItem::slot`（门面 `PluginManager::slotItems("ChatComposerToolbar")`）。
+- `MainWindow` 在输入区上方加 `m_composerToolbar`（QHBoxLayout，默认隐藏）：`refreshPluginMenu()` 末尾调 `refreshComposerToolbar()`——
+  为每个槽位项生成原生 `QPushButton(label)`（tooltip=插件描述；launch 在运行中置灰、stop/restart 在未运行时置灰），
+  点击发 `invokeUiAction(pluginId, "ChatComposerToolbar", item.action, {conversationId: m_currentConv})`，返回 `{insertText}` 则插入输入框并聚焦，失败提示状态栏。
+- 服务菜单/独立顶级菜单只消费 `slot == MenuServices`（空 slot 视为 MenuServices）的项，工具栏项不再混进服务菜单。
+- 测试：`test_plugin.cpp::testComposerToolbarSlot`（投影含 slot；`slotItems("ChatComposerToolbar")` 与 `slotItems("MenuServices")` 各自返回正确项）。

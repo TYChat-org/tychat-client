@@ -36,6 +36,7 @@ PluginInfo projectToLegacy(const xpr::Manifest &m)
         item.label = c.label;
         item.action = c.action;
         item.target = c.target;
+        item.slot = c.slot;
         info.menuItems.append(item);
     }
 
@@ -289,6 +290,18 @@ void PluginManager::runPipeline(xpr::Pipeline::Stage stage, const QJsonObject &m
 bool PluginManager::pipelineBusy() const
 {
     return m_kernel->pipelineBusy();
+}
+
+QList<QPair<PluginInfo, PluginMenuItem>> PluginManager::slotItems(const QString &slot) const
+{
+    QList<QPair<PluginInfo, PluginMenuItem>> out;
+    for (const PluginInfo &p : m_view) {
+        for (const PluginMenuItem &it : p.menuItems) {
+            const QString s = it.slot.isEmpty() ? QStringLiteral("MenuServices") : it.slot;
+            if (s == slot) out.append(qMakePair(p, it));
+        }
+    }
+    return out;
 }
 
 QList<xpr::MessageActionInfo> PluginManager::messageActions() const

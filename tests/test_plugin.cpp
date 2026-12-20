@@ -973,6 +973,39 @@ static void testMessageActions()
     CHECK(!k.invokeCardAction(QStringLiteral("acta"), QStringLiteral("approve"), QStringLiteral("m1"), QStringLiteral("#general")));
 }
 
+static void testComposerToolbarSlot()
+{
+    const QString root = makeRoot(QStringLiteral("composer-toolbar"));
+    QJsonObject tb;
+    tb.insert("id", "t1");
+    tb.insert("slot", "ChatComposerToolbar");
+    tb.insert("label", "插入签名");
+    tb.insert("action", "insert-sign");
+    QJsonObject sm;
+    sm.insert("id", "s1");
+    sm.insert("label", "打开状态");
+    sm.insert("slot", "MenuServices");
+    sm.insert("action", "status");
+    QJsonObject contributes;
+    contributes.insert("menus", QJsonArray{ tb, sm });
+    QJsonObject m = baseManifest(QStringLiteral("toolbar"));
+    m.insert("contributes", contributes);
+    writePlugin(root, QStringLiteral("toolbar"), m);
+
+    tychat::PluginManager mgr;
+    CHECK_EQ(mgr.scan(root), 1);
+    const auto toolbarItems = mgr.slotItems(QStringLiteral("ChatComposerToolbar"));
+    CHECK(toolbarItems.size() == 1);
+    CHECK(toolbarItems.first().first.id == QStringLiteral("toolbar"));
+    CHECK(toolbarItems.first().second.label == QStringLiteral("插入签名"));
+    CHECK(toolbarItems.first().second.action == QStringLiteral("insert-sign"));
+    CHECK(toolbarItems.first().second.slot == QStringLiteral("ChatComposerToolbar"));
+    const auto serviceItems = mgr.slotItems(QStringLiteral("MenuServices"));
+    CHECK(serviceItems.size() == 1);
+    CHECK(serviceItems.first().second.label == QStringLiteral("打开状态"));
+    CHECK(serviceItems.first().second.slot == QStringLiteral("MenuServices"));
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -1002,6 +1035,7 @@ int runPluginTests()
     testRequiresPluginsEnforced();
     testCommands();
     testMessageActions();
+    testComposerToolbarSlot();
     testCapabilityProviders();
     testDevDirs();
     testExpandPathVariables();

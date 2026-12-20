@@ -36,6 +36,7 @@ struct PluginMenuItem
     QString label;
     QString action = QStringLiteral("launch");
     QString target;
+    QString slot = QStringLiteral("MenuServices"); // 贡献槽位：MenuServices / ChatComposerToolbar 等
 };
 
 /**
@@ -206,6 +207,9 @@ public:
     bool invokeCommand(const QString &pluginId, const QString &command, const QString &args,
                        const QString &conversationId,
                        std::function<void(bool, const QJsonObject &)> done = nullptr);
+
+    /** 指定槽位的菜单项贡献（如 "ChatComposerToolbar"）；空 slot 视为 MenuServices */
+    QList<QPair<PluginInfo, PluginMenuItem>> slotItems(const QString &slot) const;
 
     /** 当前可用的消息右键动作（contributes.messageActions，已授权、全局去重） */
     QList<xpr::MessageActionInfo> messageActions() const;

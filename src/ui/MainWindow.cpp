@@ -588,6 +588,13 @@ void MainWindow::buildUi()
     inputRow->addWidget(m_attachBtn, 0, Qt::AlignBottom);
     inputRow->addWidget(m_input, 1);
     inputRow->addWidget(m_sendBtn, 0, Qt::AlignBottom);
+    // 输入框工具条槽位（ChatComposerToolbar）：插件菜单项贡献渲染为原生按钮（默认隐藏）
+    m_composerToolbar = new QWidget(centerPanel);
+    m_composerToolbarLayout = new QHBoxLayout(m_composerToolbar);
+    m_composerToolbarLayout->setContentsMargins(0, 0, 0, 0);
+    m_composerToolbarLayout->setSpacing(6);
+    m_composerToolbar->hide();
+    centerLayout->addWidget(m_composerToolbar);
     centerLayout->addLayout(inputRow);
 
     // ---- 右：成员 ----
@@ -790,17 +797,24 @@ void MainWindow::refreshPluginMenu()
     };
 
     for (const PluginInfo &p : m_plugins->plugins()) {
-        if (!p.menuItems.isEmpty()) {
+        // 只把 MenuServices 槽位的项放进服务菜单（ChatComposerToolbar 等槽位由各自渲染器消费）
+        bool hasServiceItem = false;
+        for (const PluginMenuItem &it : p.menuItems) {
+            if (it.slot.isEmpty() || it.slot == QLatin1String("MenuServices")) { hasServiceItem = true; break; }
+        }
+        if (!p.menuItems.isEmpty() && hasServiceItem) {
             // 声明了 menuTitle 的插件单独成顶级菜单
             if (!p.menuTitle.isEmpty()) {
                 if (!groups.contains(p.menuTitle)) groupOrder.append(p.menuTitle);
                 for (const PluginMenuItem &item : p.menuItems) {
+                    if (!item.slot.isEmpty() && item.slot != QLatin1String("MenuServices")) continue;
                     groups[p.menuTitle].append(qMakePair(p, item));
                 }
                 continue;
             }
 
             for (const PluginMenuItem &item : p.menuItems) {
+                if (!item.slot.isEmpty() && item.slot != QLatin1String("MenuServices")) continue;
                 if (item.label == QLatin1String("-")) {
                     m_serviceMenu->addSeparator();
                     continue;
@@ -882,6 +896,50 @@ void MainWindow::refreshPluginMenu()
         QDir().mkpath(pluginDir);
         QDesktopServices::openUrl(QUrl::fromLocalFile(pluginDir));
     });
+
+    refreshComposerToolbar();
+}
+
+void MainWindow::refreshComposerToolbar()
+{
+    if (!m_composerToolbarLayout || !m_plugins || !m_composerToolbar) return;
+    QLayoutItem *it = nullptr;
+    while ((it = m_composerToolbarLayout->takeAt(0)) != nullptr) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
+    }
+    const QList<QPair<PluginInfo, PluginMenuItem>> items =
+        m_plugins->slotItems(QStringLiteral("ChatComposerToolbar"));
+    for (const auto &pair : items) {
+        const PluginInfo p = pair.first;
+        const PluginMenuItem item = pair.second;
+        auto *btn = new QPushButton(item.label, m_composerToolbar);
+        btn->setToolTip(p.description.isEmpty() ? p.name : p.description);
+        // 与菜单一致：启动类在运行中置灰，停止/重启类在未运行时置灰
+        const QString a = item.action.toLower();
+        const bool running = m_plugins->isRunning(p.id);
+        if (a == QLatin1String("launch")) btn->setEnabled(!running);
+        else if (a == QLatin1String("stop") || a == QLatin1String("restart")) btn->setEnabled(running);
+        connect(btn, &QPushButton::clicked, this, [this, p, item]() {
+            if (!m_plugins) return;
+            m_plugins->invokeUiAction(p.id, QStringLiteral("ChatComposerToolbar"), item.action,
+                                      QJsonObject{{QStringLiteral("conversationId"), m_currentConv}},
+                                      [this](bool ok, const QJsonObject &res) {
+                if (!ok) {
+                    setStatusText(QStringLiteral("插件动作失败：插件未运行或未响应"));
+                    return;
+                }
+                const QString text = res.value(QStringLiteral("insertText")).toString();
+                if (!text.isEmpty() && m_input) {
+                    m_input->insertPlainText(text);
+                    m_input->setFocus();
+                }
+            });
+        });
+        m_composerToolbarLayout->addWidget(btn);
+    }
+    m_composerToolbarLayout->addStretch(1);
+    m_composerToolbar->setVisible(!items.isEmpty());
 }
 
 void MainWindow::runPluginMenuAction(const PluginInfo &plugin, const PluginMenuItem &item)

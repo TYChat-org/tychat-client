@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonArray>
+#include <QHBoxLayout>
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QSet>
@@ -74,6 +75,8 @@ private:
     void setupConnectionMenu();
     void setupPluginMenu();
     void refreshPluginMenu();
+    /** 刷新输入框工具条（ChatComposerToolbar 槽位：插件的菜单项贡献渲染为原生按钮） */
+    void refreshComposerToolbar();
     void runPluginMenuAction(const tychat::PluginInfo &plugin, const tychat::PluginMenuItem &item);
     void showPluginStatus(const tychat::PluginInfo &plugin);
     void setupPluginPanels();
@@ -122,6 +125,8 @@ private:
     QLabel *m_titleLabel = nullptr;
     QLabel *m_subtitleLabel = nullptr;
     QListView *m_chatView = nullptr;
+    QWidget *m_composerToolbar = nullptr;
+    QHBoxLayout *m_composerToolbarLayout = nullptr;
     MessageModel *m_chatModel = nullptr;
     MessageBubbleDelegate *m_bubbleDelegate = nullptr;
     QPlainTextEdit *m_input = nullptr;
