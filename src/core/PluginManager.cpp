@@ -185,6 +185,11 @@ QJsonArray PluginManager::auditJson() const
     return m_kernel->auditLog().toJson();
 }
 
+void PluginManager::setAuditFilePath(const QString &path)
+{
+    m_kernel->setAuditFilePath(path);
+}
+
 QJsonObject PluginManager::resourceReport() const
 {
     return m_kernel->resourceReport();

@@ -765,3 +765,12 @@ maxLinesPerPlugin=2000
   返回 `{text}` → `sendTextNow(text)`（当普通消息发送，仍走 Outbound 管道）；`{handled:true}` / 空结果 → 无操作。
 - 测试：`tests/test_plugin.cpp::testMessageActions`（解析过滤、权限未授予不列出、授权后列出、跨插件同名先者生效、未就绪/未声明返回 false）。
 - 局限：只做了「右键动作」这一半；「角标 / 折叠块 / 链接预览」类结构化渲染扩展点（需要消息级渲染数据契约）仍待设计（建议与 v2 消息卡片一起做）。
+
+## 客户端审计落盘（2026-12-20 补）
+
+- `AuditLog(filePath, maxBytes)` / `setFilePath(path)`：可选落盘 JSONL（正式客户端在 `MainWindow` 构造时设为
+  `QStandardPaths::AppDataLocation/audit.jsonl`；默认不落盘，测试不触碰用户目录）。
+- 写入：每条 `record` 追加一行 `{ts, pluginId, method, permission, ok}`；文件达到 `maxBytes`（默认 1 MiB）时轮转：
+  删除 `.2`、`.1`→`.2`、当前→`.1`；历史文件保留 2 个。写失败静默（不阻塞调用）。
+- 加载：`setFilePath` 时按 `.2`→`.1`→当前 顺序读回，坏行跳过，只保留最近 500 条（含上一会话历史；诊断包 `audit.json` 即由此内存 json 生成）。
+- 测试：`tests/test_diag.cpp`（落盘后新实例读回 3 条、轮转产生 `.1`、合并历史后最近一条为最后一次记录）。

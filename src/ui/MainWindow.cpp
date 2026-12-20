@@ -23,6 +23,7 @@
 #include <QMap>
 #include <QAction>
 #include <QMenu>
+#include <QStandardPaths>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
@@ -216,6 +217,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 扫描插件：ExPlugin 目录随安装包创建，默认可能为空
     m_plugins = new PluginManager(this);
+    m_plugins->setAuditFilePath(
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/audit.jsonl"));
     m_plugins->scan(QCoreApplication::applicationDirPath());
 
     // 入站管道（M4 Inbound）：消息落库前经插件处理（pass / drop / replace）。

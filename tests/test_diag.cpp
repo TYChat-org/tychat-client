@@ -70,6 +70,38 @@ int runDiagnosticsTests()
         CHECK(entries == 2);
     }
 
+    // ---- AuditLog 落盘/历史加载/轮转 ----
+    {
+        const QString dir = QDir(QCoreApplication::applicationDirPath())
+                                .absoluteFilePath(QStringLiteral("../../tmp/pkg-test/diag-test"));
+        QDir(dir).removeRecursively();
+        CHECK(QDir().mkpath(dir));
+        const QString path = dir + QStringLiteral("/audit.jsonl");
+        {
+            xpr::AuditLog log(path, 300);
+            log.record(QStringLiteral("p1"), QStringLiteral("HostNotify"), QStringLiteral("Notify"), true);
+            log.record(QStringLiteral("p2"), QStringLiteral("ChatSendAsUser"), QStringLiteral("ChatSendAsUser"), false);
+            log.record(QStringLiteral("p3"), QStringLiteral("HostConfigSet"), QStringLiteral("ConfigWrite"), true);
+            CHECK(log.count() == 3);
+            CHECK(QFileInfo::exists(path));
+            xpr::AuditLog reloaded(path);
+            CHECK(reloaded.count() == 3);
+            CHECK(reloaded.toJson().at(2).toObject().value(QStringLiteral("pluginId")).toString() == QStringLiteral("p3"));
+        }
+        {
+            xpr::AuditLog log(path, 200);
+            for (int i = 0; i < 10; ++i)
+                log.record(QStringLiteral("cap%1").arg(i), QStringLiteral("HostCapabilityCall"),
+                           QStringLiteral("CapabilityCall"), true);
+        }
+        CHECK(QFileInfo::exists(path + QStringLiteral(".1")));
+        xpr::AuditLog merged(path);
+        CHECK(merged.count() >= 3);
+        CHECK(merged.count() <= xpr::AuditLog::kMaxEntries);
+        const QJsonArray a2 = merged.toJson();
+        CHECK(a2.last().toObject().value(QStringLiteral("pluginId")).toString().startsWith(QStringLiteral("cap")));
+    }
+
     // ---- exportBundle：空插件管理器也能导出结构完整的诊断包 ----
     {
         const QString dir = QDir(QCoreApplication::applicationDirPath())

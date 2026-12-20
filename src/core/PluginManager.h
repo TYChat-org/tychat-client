@@ -163,6 +163,8 @@ public:
 
     /** 客户端权限调用审计 JSON（成功/被拒的受权限保护方法，最近 500 条） */
     QJsonArray auditJson() const;
+    /** 审计落盘文件（JSONL；空 = 仅内存；设置时加载历史） */
+    void setAuditFilePath(const QString &path);
     /** 各插件进程资源峰值（Windows Job Object：peakJobMemoryBytes / peakProcessMemoryBytes） */
     QJsonObject resourceReport() const;
 

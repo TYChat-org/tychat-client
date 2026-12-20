@@ -221,6 +221,8 @@ public:
 
     /** 权限调用审计（成功/被拒的受权限保护方法，最近 500 条） */
     const AuditLog &auditLog() const { return m_audit; }
+    /** 审计落盘文件（JSONL，超限轮转 .1/.2；空 = 仅内存；设置时加载历史） */
+    void setAuditFilePath(const QString &path) { m_audit.setFilePath(path); }
     /** 各插件进程资源峰值（Windows Job Object；无进程/非 Windows 为空对象） */
     QJsonObject resourceReport() const;
 
