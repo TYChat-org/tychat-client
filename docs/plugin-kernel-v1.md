@@ -793,3 +793,16 @@ maxLinesPerPlugin=2000
   `TextRole/DisplayRole` 末尾追加只读文本块：折叠块 `▸ 标题` + `│ 行`，链接预览 `[链接] 标题` + 描述 + URL（按上限截断）。
 - 测试：`tests/test_card.cpp`（decor 解析、MetaRole 角标、TextRole 折叠/预览文本、上限截断）；`hub/test/kernel-host-api.test.js`（host.send 第四参 decor 落库/回带）。
 - 未做：真正可点击的折叠/展开交互与卡片气泡专属绘制（当前为文本块呈现，`DecorRole` 已留升级点）。
+
+## 交互式卡片（P2 §4.1 补完，2026-12-21）
+
+- 协议：`body.card.actions`（≤6 个 `{id, label}` 按钮）与 `body.card.form`（≤8 字段：`text`/`textarea`/`checkbox`/`select`，
+  `select.options` ≤20；`required`；`submitLabel`/`submitAction`）以及 `card.plugin`（处理交互的插件 id；hub `host.send` 自动补发送方 id）。
+  新增 `HostCardAction`（host→plugin）：`{action, messageId, conversationId, values?}` → `{text?}` / `{handled?:true}`（超时 5 s）。
+- 客户端 `Kernel::invokeCardAction(pluginId, action, messageId, conversationId, values, done)`（插件未 Ready/未运行返回 false，不回调；trace `[trace] → HostCardAction #id`）；`PluginManager` 转发。
+- UI：`MainWindow` 的 `m_chatView` 连接 `clicked` → `onChatClicked`：点击带 `card.actions`/`card.form` 的消息弹出**交互对话框**
+  （标题 + 正文 + 按 `form.fields` 生成控件：`text`→QLineEdit、`textarea`→QPlainTextEdit、`checkbox`→QCheckBox、`select`→QComboBox；必填校验；
+  底部按钮 = `actions` 的按钮 + 表单提交按钮）；点击按钮/提交 → 收集 `values` → `invokeCardAction` → 返回 `{text}` 则 `sendTextNow(text)`（走 Outbound 管道），失败（插件未运行/超时）`setStatusText` 提示。
+- 卡片块（delegate `extraPlainText`）：按钮显示为 `按钮：[批准] [拒绝]`，表单显示为 `表单：原因、环境、强制`；卡片本身仍只读绘制（不就地禁用/回填结果）。
+- 测试：`test_card.cpp`（actions/form/plugin 解析、delegate 尺寸与离屏 paint 不崩）；`test_plugin.cpp::testMessageActions` 增加未就绪 `invokeCardAction` 返回 false；hub `test/kernel-host-api.test.js`（host.send 自动补 `card.plugin`）。
+- 未做：卡片就地状态更新（点击后按钮禁用/结果回填原消息）；卡片消息的发送方（客户端插件/普通用户）发交互卡片（目前服务端插件 `host.send` 可发；`sendTo`/`broadcast` 需自行填 `card.plugin`）。

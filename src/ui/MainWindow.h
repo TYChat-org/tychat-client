@@ -87,6 +87,8 @@ private:
     void sendTextNow(const QString &text);
     /** 消息列表右键菜单：插件消息动作（contributes.messageActions → HostMessageAction） */
     void onChatContextMenu(const QPoint &pos);
+    /** 点击消息：带 card.actions / card.form 时弹出卡片交互对话框（按钮 + 表单） */
+    void onChatClicked(const QModelIndex &index);
     void updateTrayUnread();
     void notifyNewMessage(const QString &channel, const tychat::Message &msg);
     void refreshConversationList();

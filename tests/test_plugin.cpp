@@ -969,6 +969,8 @@ static void testMessageActions()
     CHECK(!k.invokeMessageAction(QStringLiteral("acta"), QStringLiteral("translate"), QJsonObject{{QStringLiteral("id"), QStringLiteral("m1")}}));
     CHECK(!k.invokeMessageAction(QStringLiteral("acta"), QStringLiteral("nope"), QJsonObject()));
     CHECK(!k.invokeMessageAction(QStringLiteral("acta"), QStringLiteral("summarize"), QJsonObject()));
+    // 交互式卡片：未就绪/无插件时 invokeCardAction 返回 false
+    CHECK(!k.invokeCardAction(QStringLiteral("acta"), QStringLiteral("approve"), QStringLiteral("m1"), QStringLiteral("#general")));
 }
 
 int runPluginTests()

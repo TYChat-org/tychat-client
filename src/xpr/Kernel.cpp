@@ -702,6 +702,31 @@ bool Kernel::invokeMessageAction(const QString &pluginId, const QString &action,
     return true;
 }
 
+bool Kernel::invokeCardAction(const QString &pluginId, const QString &action, const QString &messageId,
+                              const QString &conversationId, const QJsonObject &values,
+                              std::function<void(bool, const QJsonObject &)> done)
+{
+    if (pluginId.isEmpty() || action.isEmpty() || !m_pipelineService) return false;
+    ProcessHost *host = m_hosts.value(pluginId);
+    if (!host || host->state() != PluginState::Ready || !host->channel()) return false;
+
+    QJsonObject params;
+    params.insert(QStringLiteral("action"), action);
+    params.insert(QStringLiteral("messageId"), messageId);
+    params.insert(QStringLiteral("conversationId"), conversationId);
+    if (!values.isEmpty()) params.insert(QStringLiteral("values"), values);
+    const int callId = host->channel()->call(QString::fromLatin1(methods::kHostCardAction), params,
+                                             kUiRequestTimeoutMs);
+    if (m_trace) {
+        m_log->append(pluginId,
+                      QStringLiteral("[trace] → HostCardAction #%1").arg(callId), false);
+    }
+    m_pipelineService->track(pluginId, callId, [done](bool ok, const QJsonObject &result) {
+        if (done) done(ok, result);
+    });
+    return true;
+}
+
 QList<CapabilityInfo> Kernel::capabilityProviders() const
 {
     QList<CapabilityInfo> out;

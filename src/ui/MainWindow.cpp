@@ -49,6 +49,13 @@
 #include "ui/KvPanelWidget.h"
 #include "ui/PanelRendererRegistry.h"
 #include "xpr/HostCallbacks.h"
+#include <QDialog>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QComboBox>
+#include <QCheckBox>
+#include <QPointer>
+#include <QAbstractItemView>
 
 namespace tychat {
 
@@ -555,6 +562,7 @@ void MainWindow::buildUi()
     m_chatView->setModel(m_chatModel);
     m_chatView->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_chatView, &QWidget::customContextMenuRequested, this, &MainWindow::onChatContextMenu);
+    connect(m_chatView, &QAbstractItemView::clicked, this, &MainWindow::onChatClicked);
     m_chatView->setItemDelegate(m_bubbleDelegate);
     centerLayout->addWidget(m_chatView, 1);
 
@@ -1583,6 +1591,143 @@ void MainWindow::sendCurrent()
     }
 
     sendTextNow(text);
+}
+
+void MainWindow::onChatClicked(const QModelIndex &index)
+{
+    if (!m_chatView || !m_chatModel || !m_plugins || !index.isValid()) return;
+    const Message msg = m_chatModel->messageAt(index.row());
+    if (msg.id.isEmpty() || msg.card.isEmpty()) return;
+    const QJsonObject card = msg.card;
+    const QJsonArray actions = card.value(QStringLiteral("actions")).toArray();
+    const QJsonObject form = card.value(QStringLiteral("form")).toObject();
+    const QJsonArray formFields = form.value(QStringLiteral("fields")).toArray();
+    if (actions.isEmpty() && formFields.isEmpty()) return;
+
+    const QString pluginId = card.value(QStringLiteral("plugin")).toString();
+    if (pluginId.isEmpty()) {
+        setStatusText(QStringLiteral("卡片没有指定处理插件（card.plugin）"));
+        return;
+    }
+    const QString title = card.value(QStringLiteral("title")).toString();
+
+    QDialog *dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(title.isEmpty() ? QStringLiteral("卡片交互") : title);
+    auto *root = new QVBoxLayout(dlg);
+    const QString body = card.value(QStringLiteral("body")).toString();
+    if (!body.isEmpty()) {
+        auto *bl = new QLabel(body, dlg);
+        bl->setWordWrap(true);
+        root->addWidget(bl);
+    }
+
+    auto *formLayout = new QFormLayout();
+    struct FieldCtl { QString name; QString type; QWidget *w; bool required; };
+    QList<FieldCtl> fields;
+    for (const QJsonValue &fv : formFields) {
+        const QJsonObject fo = fv.toObject();
+        const QString name = fo.value(QStringLiteral("name")).toString().trimmed();
+        const QString type = fo.value(QStringLiteral("type")).toString();
+        const QString label = fo.value(QStringLiteral("label")).toString();
+        if (name.isEmpty()) continue;
+        QWidget *w = nullptr;
+        QString t = type;
+        if (t == QLatin1String("textarea")) {
+            auto *e = new QPlainTextEdit(dlg);
+            e->setPlaceholderText(fo.value(QStringLiteral("placeholder")).toString());
+            e->setFixedHeight(70);
+            w = e;
+        } else if (t == QLatin1String("checkbox")) {
+            w = new QCheckBox(dlg);
+        } else if (t == QLatin1String("select")) {
+            auto *cb = new QComboBox(dlg);
+            for (const QJsonValue &ov : fo.value(QStringLiteral("options")).toArray()) {
+                const QJsonObject oo = ov.toObject();
+                const QString val = oo.value(QStringLiteral("value")).toString();
+                const QString ol = oo.value(QStringLiteral("label")).toString();
+                cb->addItem(ol.isEmpty() ? val : ol, val);
+            }
+            w = cb;
+        } else {
+            auto *e = new QLineEdit(dlg);
+            e->setPlaceholderText(fo.value(QStringLiteral("placeholder")).toString());
+            w = e;
+            t = QStringLiteral("text");
+        }
+        formLayout->addRow(label.isEmpty() ? name : label, w);
+        fields.append({ name, t, w, fo.value(QStringLiteral("required")).toBool() });
+    }
+    if (!fields.isEmpty()) root->addLayout(formLayout);
+
+    auto collect = [fields]() {
+        QJsonObject values;
+        for (const FieldCtl &f : fields) {
+            if (f.type == QLatin1String("textarea"))
+                values.insert(f.name, static_cast<QPlainTextEdit *>(f.w)->toPlainText());
+            else if (f.type == QLatin1String("checkbox"))
+                values.insert(f.name, static_cast<QCheckBox *>(f.w)->isChecked());
+            else if (f.type == QLatin1String("select"))
+                values.insert(f.name, static_cast<QComboBox *>(f.w)->currentData().toString());
+            else
+                values.insert(f.name, static_cast<QLineEdit *>(f.w)->text());
+        }
+        return values;
+    };
+    auto validate = [fields]() {
+        for (const FieldCtl &f : fields) {
+            if (!f.required) continue;
+            bool empty = false;
+            if (f.type == QLatin1String("textarea"))
+                empty = static_cast<QPlainTextEdit *>(f.w)->toPlainText().trimmed().isEmpty();
+            else if (f.type == QLatin1String("checkbox"))
+                empty = !static_cast<QCheckBox *>(f.w)->isChecked();
+            else if (f.type == QLatin1String("select"))
+                empty = static_cast<QComboBox *>(f.w)->currentData().toString().isEmpty();
+            else
+                empty = static_cast<QLineEdit *>(f.w)->text().trimmed().isEmpty();
+            if (empty) return false;
+        }
+        return true;
+    };
+
+    auto *btnRow = new QHBoxLayout();
+    auto makeBtn = [&](const QString &label, const QString &actionId) {
+        auto *b = new QPushButton(label.isEmpty() ? actionId : label, dlg);
+        QPointer<QDialog> guard(dlg);
+        connect(b, &QPushButton::clicked, this,
+                [this, guard, pluginId, actionId, msg, collect, validate]() {
+            if (!validate()) {
+                setStatusText(QStringLiteral("请填写必填的表单字段"));
+                return;
+            }
+            if (!m_plugins) return;
+            const QJsonObject values = collect();
+            m_plugins->invokeCardAction(pluginId, actionId, msg.id, m_currentConv, values,
+                                        [this, guard](bool ok, const QJsonObject &res) {
+                if (!ok) {
+                    setStatusText(QStringLiteral("卡片动作失败：插件未运行或未响应"));
+                    return;
+                }
+                const QString text = res.value(QStringLiteral("text")).toString();
+                if (!text.isEmpty()) sendTextNow(text);
+                if (guard) guard->accept();
+            });
+        });
+        btnRow->addWidget(b);
+    };
+    for (const QJsonValue &av : actions) {
+        const QJsonObject ao = av.toObject();
+        const QString aid = ao.value(QStringLiteral("id")).toString().trimmed();
+        if (aid.isEmpty()) continue;
+        makeBtn(ao.value(QStringLiteral("label")).toString(), aid);
+    }
+    if (!fields.isEmpty()) {
+        makeBtn(form.value(QStringLiteral("submitLabel")).toString(QStringLiteral("提交")),
+                form.value(QStringLiteral("submitAction")).toString(QStringLiteral("submit")));
+    }
+    root->addLayout(btnRow);
+    dlg->show();
 }
 
 void MainWindow::onChatContextMenu(const QPoint &pos)

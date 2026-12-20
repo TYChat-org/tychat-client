@@ -70,6 +70,31 @@ QString extraPlainText(const QJsonObject &card, const QJsonObject &decor)
             const QString value = fo.value(QStringLiteral("value")).toString().left(200);
             out += label + QStringLiteral("：") + value + QLatin1Char('\n');
         }
+        const QJsonArray actions = card.value(QStringLiteral("actions")).toArray();
+        if (!actions.isEmpty()) {
+            QString row = QStringLiteral("按钮：");
+            for (const QJsonValue &av : actions) {
+                const QString l = av.toObject().value(QStringLiteral("label")).toString().left(24);
+                if (!l.isEmpty()) row += QStringLiteral("[%1] ").arg(l);
+            }
+            out += row.trimmed() + QLatin1Char('\n');
+        }
+        const QJsonObject form = card.value(QStringLiteral("form")).toObject();
+        const QJsonArray ff = form.value(QStringLiteral("fields")).toArray();
+        if (!ff.isEmpty()) {
+            QString row = QStringLiteral("表单：");
+            bool first = true;
+            for (int i = 0; i < qMin(ff.size(), 8); ++i) {
+                const QJsonObject fo = ff.at(i).toObject();
+                QString l = fo.value(QStringLiteral("label")).toString();
+                if (l.isEmpty()) l = fo.value(QStringLiteral("name")).toString();
+                if (l.isEmpty()) continue;
+                if (!first) row += QStringLiteral("、");
+                first = false;
+                row += l.left(40);
+            }
+            if (!first) out += row + QLatin1Char('\n');
+        }
     }
     if (!decor.isEmpty()) {
         const QJsonObject fold = decor.value(QStringLiteral("fold")).toObject();

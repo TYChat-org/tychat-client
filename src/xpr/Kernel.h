@@ -190,6 +190,16 @@ public:
     bool invokeMessageAction(const QString &pluginId, const QString &action, const QJsonObject &message,
                              std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
 
+    // ---- 交互式卡片（P2 §4.1）----
+
+    /**
+     * 调插件处理卡片交互（按钮/表单提交）：发 HostCardAction {action, messageId, conversationId, values?}
+     * （超时 5 s）。插件未就绪/未运行返回 false 且不回调。
+     */
+    bool invokeCardAction(const QString &pluginId, const QString &action, const QString &messageId,
+                          const QString &conversationId, const QJsonObject &values = QJsonObject(),
+                          std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
+
     // ---- 插件间能力调用（capabilities + HostCapability*）----
 
     /**

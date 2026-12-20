@@ -211,6 +211,11 @@ public:
     bool invokeMessageAction(const QString &pluginId, const QString &action, const QJsonObject &message,
                              std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
 
+    /** 调插件处理交互式卡片（HostCardAction）；插件未就绪/未运行返回 false（不回调） */
+    bool invokeCardAction(const QString &pluginId, const QString &action, const QString &messageId,
+                          const QString &conversationId, const QJsonObject &values = QJsonObject(),
+                          std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
+
     /** 开发者模式：直接加载未打包的插件目录（--plugin-dev-dir） */
     void setDevDirs(const QStringList &dirs);
     /** 开发者模式：RPC 追踪开关（[trace] 日志） */

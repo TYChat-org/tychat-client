@@ -173,6 +173,35 @@ int runCardTests()
         CHECK(mm.data(i, tychat::MessageModel::TextRole).toString() == QStringLiteral("t"));
     }
 
+    // ---- 交互式卡片：actions / form（Kernel 调用见 test_plugin.cpp::testMessageActions）----
+    {
+        const QByteArray j = R"JSON({"id":"m-act-1","type":"MSG","ts":1700000000000,"seq":7,"from":"system","to":"#general",
+          "body":{"kind":"text","text":"审批请求","card":{"title":"审批请求","plugin":"myapi","actions":[{"id":"approve","label":"批准"},{"id":"reject","label":"拒绝"}],
+            "form":{"fields":[{"name":"reason","label":"原因","type":"text","required":true},{"name":"env","label":"环境","type":"select","options":[{"value":"prod","label":"生产"}]},{"name":"force","label":"强制","type":"checkbox"}],"submitLabel":"提交","submitAction":"submit"}}}})JSON";
+        bool ok3 = false;
+        const tychat::Envelope e = tychat::Envelope::fromJson(QJsonDocument::fromJson(j).object(), &ok3);
+        CHECK(ok3);
+        const tychat::Message m = tychat::Message::fromEnvelope(e, QStringLiteral("u_me"));
+        CHECK(m.card.value(QStringLiteral("plugin")).toString() == QStringLiteral("myapi"));
+        CHECK(m.card.value(QStringLiteral("actions")).toArray().size() == 2);
+        CHECK(m.card.value(QStringLiteral("form")).toObject().value(QStringLiteral("fields")).toArray().size() == 3);
+        tychat::MessageModel mm;
+        mm.setMessages({m});
+        const QModelIndex i = mm.index(0, 0);
+        CHECK(mm.data(i, tychat::MessageModel::TextRole).toString() == QStringLiteral("审批请求"));
+        tychat::MessageBubbleDelegate del;
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 600, 400);
+        opt.font = QFont();
+        CHECK(del.sizeHint(opt, i).height() > 0);
+        QImage img(600, del.sizeHint(opt, i).height() + 20, QImage::Format_ARGB32);
+        img.fill(Qt::white);
+        QPainter pnt(&img);
+        del.paint(&pnt, opt, i);
+        pnt.end();
+        CHECK(!img.isNull());
+    }
+
     std::printf("[card] 通过 %d 项，失败 %d 项（只读卡片 body.card → Message.card → MessageModel 文本卡片块）\n", g_pass, g_fail);
     return g_fail;
 }

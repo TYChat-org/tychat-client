@@ -296,6 +296,13 @@ bool PluginManager::invokeMessageAction(const QString &pluginId, const QString &
     return m_kernel->invokeMessageAction(pluginId, action, message, done);
 }
 
+bool PluginManager::invokeCardAction(const QString &pluginId, const QString &action, const QString &messageId,
+                                     const QString &conversationId, const QJsonObject &values,
+                                     std::function<void(bool, const QJsonObject &)> done)
+{
+    return m_kernel->invokeCardAction(pluginId, action, messageId, conversationId, values, done);
+}
+
 xpr::TrustInfo PluginManager::trustInfo(const QString &id) const
 {
     return m_kernel->trustInfo(id);
