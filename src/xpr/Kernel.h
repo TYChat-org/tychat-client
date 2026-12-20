@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QSet>
 #include <QJsonObject>
+#include "xpr/AuditLog.h"
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -206,6 +207,11 @@ public:
     /** 当前插件内容指纹与用户上次确认的是否一致 */
     TrustInfo trustInfo(const QString &id) const;
 
+    /** 权限调用审计（成功/被拒的受权限保护方法，最近 500 条） */
+    const AuditLog &auditLog() const { return m_audit; }
+    /** 各插件进程资源峰值（Windows Job Object；无进程/非 Windows 为空对象） */
+    QJsonObject resourceReport() const;
+
     /** 记录「当前插件内容已被信任」，并把清单声明的全部权限写入授权列表（旧行为/兼容） */
     void trust(const QString &id);
 
@@ -279,6 +285,7 @@ private:
     QStringList m_removedIds;
     QHash<QString, ProcessHost *> m_hosts;
     PluginLog *m_log = nullptr;
+    AuditLog m_audit;
 
     // ---- 事件上报（M2）----
     EventBus *m_bus = nullptr;

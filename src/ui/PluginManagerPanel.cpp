@@ -6,6 +6,7 @@
 #include "core/PluginPackage.h"
 #include "core/PublisherTrust.h"
 #include "core/PluginSource.h"
+#include "core/Diagnostics.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -146,9 +147,11 @@ void PluginManagerPanel::buildUi()
     m_sourceBtn = new QPushButton(QStringLiteral("插件源…"), this);
     m_checkBtn = new QPushButton(QStringLiteral("检查更新…"), this);
     m_rollbackBtn = new QPushButton(QStringLiteral("回滚上一版"), this);
+    m_diagBtn = new QPushButton(QStringLiteral("导出诊断包…"), this);
     btnRow3->addWidget(m_sourceBtn);
     btnRow3->addWidget(m_checkBtn);
     btnRow3->addWidget(m_rollbackBtn);
+    btnRow3->addWidget(m_diagBtn);
     btnRow3->addStretch();
     root->addLayout(btnRow3);
 
@@ -179,6 +182,7 @@ void PluginManagerPanel::buildUi()
     connect(m_sourceBtn, &QPushButton::clicked, this, &PluginManagerPanel::onPluginSource);
     connect(m_checkBtn, &QPushButton::clicked, this, &PluginManagerPanel::onCheckUpdates);
     connect(m_rollbackBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRollback);
+    connect(m_diagBtn, &QPushButton::clicked, this, &PluginManagerPanel::onExportDiagnostics);
     connect(m_startBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStart);
     connect(m_stopBtn, &QPushButton::clicked, this, &PluginManagerPanel::onStop);
     connect(m_restartBtn, &QPushButton::clicked, this, &PluginManagerPanel::onRestart);
@@ -808,6 +812,24 @@ void PluginManagerPanel::onRollback()
     refresh();
     m_hint->setText(QStringLiteral("已回滚插件：%1 → %2").arg(id, ver));
     QMessageBox::information(this, QStringLiteral("回滚完成"), QStringLiteral("已回滚 %1 → %2").arg(id, ver));
+}
+
+void PluginManagerPanel::onExportDiagnostics()
+{
+    const QString suggested = QDir::home().filePath(
+        QStringLiteral("TYChat-diagnostics-%1.zip").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("导出诊断包"), suggested,
+                                                      QStringLiteral("ZIP 诊断包 (*.zip)"));
+    if (path.isEmpty()) return;
+    QString err;
+    if (!Diagnostics::exportBundle(path, m_mgr, &err)) {
+        QMessageBox::warning(this, QStringLiteral("导出诊断包"), QStringLiteral("导出失败：\n%1").arg(err));
+        return;
+    }
+    m_hint->setText(QStringLiteral("已导出诊断包：%1").arg(path));
+    QMessageBox::information(this, QStringLiteral("导出诊断包"),
+                             QStringLiteral("诊断包已导出：\n%1\n\n含 manifest.json（插件清单/指纹/信任状态）、audit.json（权限调用审计）、resources.json（资源峰值）、trace.txt（RPC 追踪）、logs/<插件id>.txt。")
+                                 .arg(path));
 }
 
 void PluginManagerPanel::onRestore()

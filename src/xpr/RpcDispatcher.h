@@ -56,6 +56,8 @@ signals:
 
     /** 权限被使用但未拦截（M2 只记账） */
     void permissionNoted(const QString &pluginId, const QString &permission);
+    /** 每次受权限保护调用的结果（审计用）：ok=true 成功，false 被拒 */
+    void permissionRecorded(const QString &pluginId, const QString &method, const QString &permission, bool ok);
 
 private:
     /**

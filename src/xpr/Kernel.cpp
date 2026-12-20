@@ -85,6 +85,10 @@ Kernel::Kernel(QObject *parent)
     connect(m_bus, &EventBus::deliver, this, &Kernel::deliverEvent);
 
     m_dispatcher = new RpcDispatcher(this);
+    connect(m_dispatcher, &RpcDispatcher::permissionRecorded, this,
+            [this](const QString &pluginId, const QString &method, const QString &permission, bool ok) {
+                m_audit.record(pluginId, method, permission, ok);
+            });
     m_dispatcher->setLog(m_log);
     connect(m_dispatcher, &RpcDispatcher::panelUpdated, this, &Kernel::onPanelUpdated);
 
@@ -754,6 +758,19 @@ void Kernel::setTrustStore(TrustStore *store)
     if (!store || !m_trustGate) return;
     m_trustGate->setStore(store);
     if (m_dispatcher) m_dispatcher->setTrustStore(m_trustGate->store());
+}
+
+QJsonObject Kernel::resourceReport() const
+{
+    QJsonObject all;
+    for (const Manifest &m : m_manifests) {
+        QJsonObject o;
+        const auto it = m_hosts.constFind(m.id);
+        if (it != m_hosts.constEnd() && *it) o = (*it)->resourceUsage();
+        o.insert(QStringLiteral("state"), int(stateOf(m.id)));
+        all.insert(m.id, o);
+    }
+    return all;
 }
 
 TrustInfo Kernel::trustInfo(const QString &id) const

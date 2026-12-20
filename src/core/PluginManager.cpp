@@ -180,6 +180,16 @@ QStringList PluginManager::logOf(const QString &id) const
     return m_kernel->logLines(id);
 }
 
+QJsonArray PluginManager::auditJson() const
+{
+    return m_kernel->auditLog().toJson();
+}
+
+QJsonObject PluginManager::resourceReport() const
+{
+    return m_kernel->resourceReport();
+}
+
 QString PluginManager::expandPath(const QString &path)
 {
     return xpr::Kernel::expandPath(path);

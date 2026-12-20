@@ -75,6 +75,7 @@ bool RpcDispatcher::checkPermission(const QString &pluginId, const QString &perm
     // 1. 必须已信任当前清单（用户确认过，且清单没变）
     if (!rec.trustedFor(manifest.manifestHash)) {
         emit permissionNoted(pluginId, permission);
+        emit permissionRecorded(pluginId, method, permission, false);
         appendLog(m_log, pluginId,
                   QStringLiteral("[权限] 拒绝 %1：插件未被信任（清单未确认或已变更）").arg(method),
                   true);
@@ -88,6 +89,7 @@ bool RpcDispatcher::checkPermission(const QString &pluginId, const QString &perm
     // 2. 该权限必须被用户授予（清单里写 permission 只是申请，不是授权）
     if (!rec.grants.contains(permission)) {
         emit permissionNoted(pluginId, permission);
+        emit permissionRecorded(pluginId, method, permission, false);
         appendLog(m_log, pluginId,
                   QStringLiteral("[权限] 拒绝 %1：未授予 %2").arg(method, permission), true);
         QJsonObject data;
@@ -97,6 +99,7 @@ bool RpcDispatcher::checkPermission(const QString &pluginId, const QString &perm
         return false;
     }
 
+    emit permissionRecorded(pluginId, method, permission, true);
     return true;
 }
 

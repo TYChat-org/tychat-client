@@ -122,6 +122,26 @@ qint64 ProcessHost::pid() const
     return m_proc ? m_proc->processId() : 0;
 }
 
+QJsonObject ProcessHost::resourceUsage() const
+{
+    QJsonObject o;
+    const qint64 p = pid();
+    if (p > 0) o.insert(QStringLiteral("pid"), double(p));
+#ifdef Q_OS_WIN
+    if (m_job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
+        ZeroMemory(&info, sizeof(info));
+        DWORD ret = 0;
+        if (QueryInformationJobObject(reinterpret_cast<HANDLE>(m_job), JobObjectExtendedLimitInformation,
+                                      &info, sizeof(info), &ret)) {
+            o.insert(QStringLiteral("peakJobMemoryBytes"), double(info.PeakJobMemoryUsed));
+            o.insert(QStringLiteral("peakProcessMemoryBytes"), double(info.PeakProcessMemoryUsed));
+        }
+    }
+#endif
+    return o;
+}
+
 bool ProcessHost::start(QString *error)
 {
     if (isRunning()) {

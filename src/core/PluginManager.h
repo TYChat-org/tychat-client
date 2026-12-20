@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -158,6 +160,11 @@ public:
     xpr::PluginState stateOf(const QString &id) const;
     qint64 pidOf(const QString &id) const;
     QStringList logOf(const QString &id) const;
+
+    /** 客户端权限调用审计 JSON（成功/被拒的受权限保护方法，最近 500 条） */
+    QJsonArray auditJson() const;
+    /** 各插件进程资源峰值（Windows Job Object：peakJobMemoryBytes / peakProcessMemoryBytes） */
+    QJsonObject resourceReport() const;
 
     /** 展开 %APPDATA%、%LOCALAPPDATA%、%PROGRAMFILES%、%USERPROFILE% 等变量 */
     static QString expandPath(const QString &path);

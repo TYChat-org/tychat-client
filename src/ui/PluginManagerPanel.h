@@ -45,6 +45,7 @@ private slots:
     void onPluginSource();
     void onCheckUpdates();
     void onRollback();
+    void onExportDiagnostics();
     void onStart();
     void onManageTrust();
     void onSettings();
@@ -84,6 +85,7 @@ private:
     QPushButton *m_sourceBtn = nullptr;
     QPushButton *m_checkBtn = nullptr;
     QPushButton *m_rollbackBtn = nullptr;
+    QPushButton *m_diagBtn = nullptr;
 
     // ---- 运行控制（M0.5）----
     QPushButton *m_startBtn = nullptr;

@@ -733,3 +733,23 @@ maxLinesPerPlugin=2000
 - 单测：`tests/test_pluginsource.cpp`（43 项：本地目录源、index 解析、checkUpdates、更新 1.0.0→1.1.0、未签名源拒绝、未信任发布者拒绝、发布者不一致拒绝、回滚 1.1.0→1.0.0 与再回滚 1.1.0、无备份失败、源设置往返）。
 - 未自动测：HTTP 源分支（本机无服务端；已由 `OfficialPluginsSetup` 的 HTTP 源实测同格式覆盖）、GUI 按钮点击（代码层已编译）。
 - `tests/test_e2e_proc.cpp`（真进程命令→能力 e2e）在受限沙箱（QProcess 管道不可用）会打印跳过并返回 0，桌面/CI 下运行真实进程用例。
+
+## 客户端权限审计与一键诊断包（P2 §4.3 部分，2026-12-20）
+
+- 权限调用审计（`src/xpr/AuditLog.*`）：`RpcDispatcher::checkPermission` 每次「受权限保护的」调用都会发
+  `permissionRecorded(pluginId, method, permission, ok)`；`Kernel` 连到 `AuditLog::record`，内存环保留最近 500 条
+  （成功与被拒都记）。导出 JSON 字段 `{ts, pluginId, method, permission, ok}`。`PluginManager::auditJson()` 转发。
+- 资源峰值：`ProcessHost::resourceUsage()`（Windows：`QueryInformationJobObject` 的 `PeakJobMemoryUsed` /
+  `PeakProcessMemoryUsed`，另带 `pid`；非 Windows 或未绑定 Job 时为空/只有 pid）；`Kernel::resourceReport()` 汇总每个插件；
+  `PluginManager::resourceReport()` 转发。
+- 诊断包（`src/core/Diagnostics.*`）：`exportBundle(zipPath, PluginManager*, error)` 写一个**不压缩（store）ZIP**（UTF-8 文件名，自实现 CRC32），内容：
+  - `manifest.json`：schema `tychat-diagnostics/1`、生成时间、appVersion/appDir/platform、每个插件的 id/name/version/type/dir/valid/running/state/pid、信任状态（trusted/changed/storedHash/currentHash，即清单内容指纹）；
+  - `audit.json`：客户端权限调用审计（AuditLog 全量 500 条内）；
+  - `resources.json`：各插件进程资源峰值；
+  - `trace.txt`：各插件日志中含 `[trace]` 的行（需 `--plugin-trace` / `XPR_TRACE=1` 才有内容）；
+  - `logs/<插件id>.txt`：每个插件的完整日志。
+- 插件管理面板新增按钮 **「导出诊断包…」**：保存为 `*.zip`（默认名 `TYChat-diagnostics-<时间戳>.zip`），成功后提示路径。
+- 测试 `tests/test_diag.cpp`（28 项：AuditLog 记录/上限/JSON 字段；buildZip 的 PK 头、文件名、EOCD 与条目数；exportBundle 生成含 4 个 JSON/文本文件的 zip）；
+  另用 Python `zipfile` 外部验证生成的 zip 可正常读取/解压（`namelist`、`testzip()`、JSON 解析均通过）。
+- 局限：本沙盒（workspace-write）里 `QProcess` 管道不可用，**成功权限调用 → AuditLog** 的真实插件调用链（RpcDispatcher→Kernel→AuditLog）
+  只有编译与 API 级验证，需在真机/CI 跑一次（进程外插件调受权限方法后导出诊断包看 audit.json）；审计只存内存（未落盘），客户端重启即清。

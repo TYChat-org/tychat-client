@@ -40,6 +40,8 @@ public:
     PluginState state() const { return m_state; }
     bool isRunning() const;
     qint64 pid() const;
+    /** 进程/作业资源信息：pid、peakJobMemoryBytes、peakProcessMemoryBytes（Windows Job Object） */
+    QJsonObject resourceUsage() const;
 
     /** 启动进程；返回 true 只表示「启动成功」，不代表已 Ready */
     bool start(QString *error = nullptr);
