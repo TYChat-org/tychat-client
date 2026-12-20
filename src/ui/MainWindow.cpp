@@ -1,6 +1,7 @@
 #include "ui/MainWindow.h"
 
 #include <QDateTime>
+#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -570,6 +571,8 @@ void MainWindow::buildUi()
     m_attachBtn = new QPushButton(QStringLiteral("📎"), centerPanel);
     m_attachBtn->setToolTip(QStringLiteral("发送文件"));
     m_attachBtn->setFixedWidth(40);
+    m_cardBtn = new QPushButton(QStringLiteral("卡片"), centerPanel);
+    m_cardBtn->setToolTip(QStringLiteral("发送只读卡片消息"));
     m_input = new QPlainTextEdit(centerPanel);
     m_input->setPlaceholderText(QStringLiteral("输入消息，Enter 发送，Shift+Enter 换行"));
     m_input->setMaximumHeight(88);
@@ -586,6 +589,8 @@ void MainWindow::buildUi()
     m_sendBtn = new QPushButton(QStringLiteral("发送"), centerPanel);
     m_sendBtn->setMinimumWidth(80);
     inputRow->addWidget(m_attachBtn, 0, Qt::AlignBottom);
+    inputRow->addWidget(m_cardBtn, 0, Qt::AlignBottom);
+    connect(m_cardBtn, &QPushButton::clicked, this, &MainWindow::onComposeCard);
     inputRow->addWidget(m_input, 1);
     inputRow->addWidget(m_sendBtn, 0, Qt::AlignBottom);
     // 输入框工具条槽位（ChatComposerToolbar）：插件菜单项贡献渲染为原生按钮（默认隐藏）
@@ -1861,7 +1866,73 @@ void MainWindow::onChatContextMenu(const QPoint &pos)
     menu.exec(m_chatView->viewport()->mapToGlobal(pos));
 }
 
-void MainWindow::sendTextNow(const QString &text)
+void MainWindow::onComposeCard()
+{
+    if (m_currentConv.isEmpty()) {
+        setStatusText(QStringLiteral("请先选择一个会话"));
+        return;
+    }
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("发送卡片"));
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *form = new QFormLayout();
+    auto *titleEdit = new QLineEdit(&dlg);
+    titleEdit->setPlaceholderText(QStringLiteral("卡片标题（可选，≤120）"));
+    titleEdit->setMaxLength(120);
+    form->addRow(QStringLiteral("标题"), titleEdit);
+    auto *textEdit = new QPlainTextEdit(&dlg);
+    textEdit->setPlaceholderText(QStringLiteral("消息正文（≤4000）"));
+    textEdit->setFixedHeight(70);
+    form->addRow(QStringLiteral("正文"), textEdit);
+    lay->addLayout(form);
+    QList<QLineEdit *> labels;
+    QList<QLineEdit *> values;
+    auto *fieldBox = new QFormLayout();
+    for (int i = 0; i < 3; ++i) {
+        auto *row = new QHBoxLayout();
+        auto *le = new QLineEdit(&dlg);
+        le->setPlaceholderText(QStringLiteral("字段名"));
+        le->setMaxLength(40);
+        auto *ve = new QLineEdit(&dlg);
+        ve->setPlaceholderText(QStringLiteral("字段值"));
+        ve->setMaxLength(200);
+        row->addWidget(le, 1);
+        row->addWidget(ve, 2);
+        fieldBox->addRow(QStringLiteral("字段 %1").arg(i + 1), row);
+        labels.append(le);
+        values.append(ve);
+    }
+    lay->addLayout(fieldBox);
+    auto *btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText(QStringLiteral("发送"));
+    btns->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const QString title = titleEdit->text().trimmed().left(120);
+    const QString text = textEdit->toPlainText().trimmed().left(4000);
+    QJsonArray fields;
+    for (int i = 0; i < labels.size(); ++i) {
+        const QString l = labels.at(i)->text().trimmed().left(40);
+        const QString v = values.at(i)->text().trimmed().left(200);
+        if (l.isEmpty() && v.isEmpty()) continue;
+        fields.append(QJsonObject{{QStringLiteral("label"), l}, {QStringLiteral("value"), v}});
+    }
+    if (title.isEmpty() && text.isEmpty() && fields.isEmpty()) {
+        setStatusText(QStringLiteral("卡片为空：请填写标题、正文或至少一个字段"));
+        return;
+    }
+    const bool isCard = !title.isEmpty() || !fields.isEmpty();
+    QJsonObject card;
+    if (!title.isEmpty()) card.insert(QStringLiteral("title"), title);
+    if (!fields.isEmpty()) card.insert(QStringLiteral("fields"), fields);
+    const QString msgText = text.isEmpty() ? title : text;
+    sendTextNow(msgText, isCard ? card : QJsonObject());
+}
+
+void MainWindow::sendTextNow(const QString &text, const QJsonObject &card)
 {
     // 上一条还在插件管道里：明确提示（不再静默吞掉回车），避免乱序/重复发送
     if (m_plugins && m_pipelineSendPending) {
@@ -1873,13 +1944,13 @@ void MainWindow::sendTextNow(const QString &text)
 
     // outbound 管道（M4）：插件可以放行 / 丢弃 / 改写这条消息。
     // 预算是硬上限，到期一律放行——绝不因为插件卡住而发不出消息。
-    auto deliver = [this, conv, text](const QString &finalText) {
-        const QString id = m_net->sendMessage(conv, finalText);
+    auto deliver = [this, conv, text, card](const QString &finalText) {
+        const QString id = m_net->sendMessage(conv, finalText, QString(), QString(), card);
         if (id.isEmpty()) {
             setStatusText(QStringLiteral("发送失败：连接未就绪"));
             return;
         }
-        m_store->appendLocal(conv, id, finalText, m_net->userId());
+        m_store->appendLocal(conv, id, finalText, m_net->userId(), QString(), QString(), card);
         m_input->clear();
     };
 

@@ -859,3 +859,11 @@ maxLinesPerPlugin=2000
 - 交互路由：`card.plugin` 指向的插件需在本机运行（客户端 `invokeCardAction`）；客户端插件发出的卡片在未安装该插件的其它端点击会提示插件未运行/未响应。
 - 普通用户目前没有「创作卡片消息」的输入 UI（仍只能由插件发出）。
 - 测试：`hub/test/hub.test.js`、`hub/test/kernel-host-api.test.js`；客户端路径（RpcDispatcher/NetClient/appendLocal）为编译与审阅验证（需要真实进程插件的 e2e 未做）。
+
+## 普通用户发送只读卡片（2026-12-21 补）
+
+- 输入区新增「卡片」按钮（`m_cardBtn`）→ `MainWindow::onComposeCard()`：对话框填写卡片标题（≤120）、消息正文（≤4000）与最多 3 个字段（label ≤40 / value ≤200）；
+  标题/字段至少一项非空才作为卡片发送（否则当普通文本发送）；没有 `actions`/`form`，因此不强制 `card.plugin`。
+- `sendTextNow(text, card = QJsonObject())`：Outbound 管道只改写文本、`card` 原样透传 → `NetClient::sendMessage(..., card)` → Hub 保留 `body.card` → 各端渲染；
+  本地回显 `appendLocal(..., card)` 保留卡片。交互卡片（按钮/表单）仍由插件发起。
+- 测试：无独立 UI 单测（对话框为人工交互）；`test_card.cpp` 覆盖卡片模型/渲染；构建与全量客户端测试通过（0 失败）。

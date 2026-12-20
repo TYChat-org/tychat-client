@@ -87,7 +87,9 @@ private:
     /** 用弹层当前选中项补全输入框为 "/name " */
     void completeCommandFromPopup();
     /** 把 text 当普通消息发送（Outbound 管道 → 发送 → 本地回显） */
-    void sendTextNow(const QString &text);
+    void sendTextNow(const QString &text, const QJsonObject &card = QJsonObject());
+    /** 普通用户发送只读卡片：弹出卡片编辑对话框 → sendTextNow(text, card) */
+    void onComposeCard();
     /** 消息列表右键菜单：插件消息动作（contributes.messageActions → HostMessageAction） */
     void onChatContextMenu(const QPoint &pos);
     /** 点击消息：带 card.actions / card.form 时弹出卡片交互对话框（按钮 + 表单） */
@@ -115,6 +117,7 @@ private:
     QMenu *m_serviceMenu = nullptr;
     /** 插件贡献的独立顶级菜单（标题 → 菜单），刷新时整组重建 */
     QList<QMenu *> m_pluginTopMenus;
+    QPushButton *m_cardBtn = nullptr;
     QPushButton *m_attachBtn = nullptr;
     QTabWidget *m_rightTabs = nullptr;
     /** 已向插件发过 HostPanelPull 的面板：key = pluginId + "/" + panelId */
