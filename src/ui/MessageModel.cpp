@@ -31,6 +31,50 @@ static QString cardText(const QJsonObject &card)
     return out;
 }
 
+// 渲染装饰：角标文本（≤4 个，每个 ≤24 字符）
+static QString badgeText(const QJsonObject &decor)
+{
+    QString out;
+    const QJsonArray arr = decor.value(QStringLiteral("badges")).toArray();
+    const int n = qMin(arr.size(), 4);
+    for (int i = 0; i < n; ++i) {
+        const QJsonValue v = arr.at(i);
+        const QString t = (v.isObject() ? v.toObject().value(QStringLiteral("text")).toString() : v.toString())
+                              .trimmed().left(24);
+        if (!t.isEmpty()) out += QStringLiteral(" · [%1]").arg(t);
+    }
+    return out;
+}
+
+// 渲染装饰：折叠块 + 链接预览的只读文本块（fold title 80/text 4000；linkPreview title 120/desc 300/url 500）
+static QString decorText(const QJsonObject &decor)
+{
+    if (decor.isEmpty()) return QString();
+    QString out;
+    const QJsonObject fold = decor.value(QStringLiteral("fold")).toObject();
+    if (!fold.isEmpty()) {
+        const QString title = fold.value(QStringLiteral("title")).toString().trimmed().left(80);
+        const QString text = fold.value(QStringLiteral("text")).toString().trimmed().left(4000);
+        if (!title.isEmpty() || !text.isEmpty()) {
+            out += QStringLiteral("\n\n▸ %1").arg(title);
+            const QStringList lines = text.split(QLatin1Char('\n'));
+            for (const QString &line : lines) out += QStringLiteral("\n│ %1").arg(line);
+        }
+    }
+    const QJsonObject lp = decor.value(QStringLiteral("linkPreview")).toObject();
+    if (!lp.isEmpty()) {
+        const QString title = lp.value(QStringLiteral("title")).toString().trimmed().left(120);
+        const QString desc = lp.value(QStringLiteral("description")).toString().trimmed().left(300);
+        const QString url = lp.value(QStringLiteral("url")).toString().trimmed().left(500);
+        if (!title.isEmpty() || !url.isEmpty()) {
+            out += QStringLiteral("\n\n[链接] %1").arg(title);
+            if (!desc.isEmpty()) out += QStringLiteral("\n  %1").arg(desc);
+            if (!url.isEmpty()) out += QStringLiteral("\n  %1").arg(url);
+        }
+    }
+    return out;
+}
+
 MessageModel::MessageModel(QObject *parent)
     : QAbstractListModel(parent)
 {
@@ -83,14 +127,15 @@ QString MessageModel::metaText(const Message &m) const
     const QString via = m.via.isEmpty()
                             ? QString()
                             : QStringLiteral(" · 由 %1 插件代发").arg(m.via);
+    const QString badges = badgeText(m.decor);
 
-    if (m.ts <= 0) return who + via;
+    if (m.ts <= 0) return who + via + badges;
 
     const QDateTime dt = QDateTime::fromMSecsSinceEpoch(m.ts);
     const QDate today = QDate::currentDate();
     const QString when = (dt.date() == today) ? dt.toString(QStringLiteral("HH:mm"))
                                               : dt.toString(QStringLiteral("MM-dd HH:mm"));
-    return QStringLiteral("%1 · %2%3").arg(who, when, via);
+    return QStringLiteral("%1 · %2%3%4").arg(who, when, via, badges);
 }
 
 QVariant MessageModel::data(const QModelIndex &index, int role) const
@@ -102,9 +147,12 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
     switch (role) {
     case Qt::DisplayRole:
     case TextRole:
-        return m.card.isEmpty() ? m.text : m.text + cardText(m.card);
+        return m.text + (m.card.isEmpty() ? QString() : cardText(m.card))
+                      + (m.decor.isEmpty() ? QString() : decorText(m.decor));
     case CardRole:
         return m.card;
+    case DecorRole:
+        return m.decor;
     case IdRole:
         return m.id;
     case SenderRole:

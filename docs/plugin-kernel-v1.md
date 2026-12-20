@@ -782,3 +782,14 @@ maxLinesPerPlugin=2000
 - 客户端：`Message::card`（`Message::fromEnvelope` 从 `env.body.card` 取 `QJsonObject`，非对象则空）；`MessageModel::CardRole` 暴露原始 `card`；`TextRole/DisplayRole` 把卡片渲染为只读**文本卡片块**（`┌─ 标题` / `│ 正文` / `│ label：value`，按协议上限截断）——复用现有气泡文本渲染，不改 delegate 高度；后续可把 `CardRole` 换成真正的卡片气泡样式。
 - 测试：`tests/test_card.cpp`（信封 JSON → Envelope → Message.card → MessageModel 文本块；无 card 文本不变；fields 20/ value 200 / title 120 截断）；`hub/test/kernel-host-api.test.js`（`host.send` 第三参 card 落库/回带、不带 card 时无 `body.card`）。
 - 未做（等 v2 契约窗口）：按钮 / 表单 / 卡片内交互（需消息 kind 扩展与 HostUiAction 接通）；卡片气泡专属绘制（高亮/边框/图标）。
+
+## 消息渲染装饰 decor（P2 §4.2，2026-12-20）
+
+- 协议：消息 `body.decor`（可选）：`{badges?: [{text}], fold?: {title, text}, linkPreview?: {url, title, description}}`；
+  上限 badges ≤4（text ≤24）、fold title ≤80/text ≤4000、linkPreview url ≤500/title ≤120/description ≤300（见 `protocol/docs/plugin-api.md §5`）。
+  纯文本只读、宿主不自动抓取 URL（linkPreview 由插件提供文字）。
+- 发送：服务端插件 `host.send(channelId, text, card, decor)` 第四参；服务端 SDK `host.send(channelId, text, { card, decor })` 透传；`sendTo`/`broadcast` 的 `body.decor` 原样保留；hub 无新列。
+- 客户端：`Message::decor`（`fromEnvelope` 读 `env.body.decor`）；`MessageModel::DecorRole` 暴露原始对象；`MetaRole` 末尾追加角标（`· [已翻译]`）；
+  `TextRole/DisplayRole` 末尾追加只读文本块：折叠块 `▸ 标题` + `│ 行`，链接预览 `[链接] 标题` + 描述 + URL（按上限截断）。
+- 测试：`tests/test_card.cpp`（decor 解析、MetaRole 角标、TextRole 折叠/预览文本、上限截断）；`hub/test/kernel-host-api.test.js`（host.send 第四参 decor 落库/回带）。
+- 未做：真正可点击的折叠/展开交互与卡片气泡专属绘制（当前为文本块呈现，`DecorRole` 已留升级点）。

@@ -89,6 +89,68 @@ int runCardTests()
         CHECK(!shown2.contains(QString(200, QLatin1Char('T')))); // title 截断到 120
     }
 
+    // ---- body.decor（角标/折叠块/链接预览）----
+    {
+        const QByteArray j = R"JSON({"id":"m-dec-1","type":"MSG","ts":1700000000000,"seq":6,"from":"system","to":"#general",
+          "body":{"kind":"text","text":"正文","decor":{
+            "badges":[{"text":"已翻译"},{"text":"重要"}],
+            "fold":{"title":"展开详情","text":"隐藏的细节"},
+            "linkPreview":{"url":"https://example.com/a","title":"示例链接","description":"链接说明"}}}})JSON";
+        bool ok2 = false;
+        const tychat::Envelope e = tychat::Envelope::fromJson(QJsonDocument::fromJson(j).object(), &ok2);
+        CHECK(ok2);
+        const tychat::Message m = tychat::Message::fromEnvelope(e, QStringLiteral("u_me"));
+        CHECK(m.decor.value(QStringLiteral("badges")).toArray().size() == 2);
+        tychat::MessageModel mm;
+        mm.setMessages({m});
+        const QModelIndex i = mm.index(0, 0);
+        const QString meta = mm.data(i, tychat::MessageModel::MetaRole).toString();
+        CHECK(meta.contains(QStringLiteral("[已翻译]")));
+        CHECK(meta.contains(QStringLiteral("[重要]")));
+        const QString text = mm.data(i, tychat::MessageModel::TextRole).toString();
+        CHECK(text.startsWith(QStringLiteral("正文")));
+        CHECK(text.contains(QStringLiteral("▸ 展开详情")));
+        CHECK(text.contains(QStringLiteral("│ 隐藏的细节")));
+        CHECK(text.contains(QStringLiteral("[链接] 示例链接")));
+        CHECK(text.contains(QStringLiteral("链接说明")));
+        CHECK(text.contains(QStringLiteral("https://example.com/a")));
+        CHECK(mm.data(i, tychat::MessageModel::DecorRole).toJsonObject().value(QStringLiteral("fold")).toObject()
+                  .value(QStringLiteral("title")).toString() == QStringLiteral("展开详情"));
+    }
+
+    // 装饰上限：badges 只取 4 个（text 24）；fold title 80；link title 120 / desc 300 / url 500
+    {
+        QJsonObject decor;
+        QJsonArray badges;
+        for (int i = 0; i < 6; ++i) badges.append(QJsonObject{{QStringLiteral("text"), QStringLiteral("b%1").arg(i) + QString(40, QLatin1Char('x'))}});
+        decor.insert(QStringLiteral("badges"), badges);
+        QJsonObject fold;
+        fold.insert(QStringLiteral("title"), QString(120, QLatin1Char('F')));
+        fold.insert(QStringLiteral("text"), QStringLiteral("细节"));
+        decor.insert(QStringLiteral("fold"), fold);
+        QJsonObject lp;
+        lp.insert(QStringLiteral("url"), QString(600, QLatin1Char('u')));
+        lp.insert(QStringLiteral("title"), QString(200, QLatin1Char('L')));
+        lp.insert(QStringLiteral("description"), QString(400, QLatin1Char('d')));
+        decor.insert(QStringLiteral("linkPreview"), lp);
+        tychat::Message m2;
+        m2.id = QStringLiteral("m-dec-2");
+        m2.text = QStringLiteral("t");
+        m2.decor = decor;
+        tychat::MessageModel mm;
+        mm.setMessages({m2});
+        const QModelIndex i = mm.index(0, 0);
+        const QString meta = mm.data(i, tychat::MessageModel::MetaRole).toString();
+        CHECK(meta.contains(QStringLiteral("[b0")));
+        CHECK(meta.contains(QStringLiteral("[b3")));
+        CHECK(!meta.contains(QStringLiteral("[b4")));
+        const QString text = mm.data(i, tychat::MessageModel::TextRole).toString();
+        CHECK(!text.contains(QString(120, QLatin1Char('F')))); // title 截断 80
+        CHECK(!text.contains(QString(200, QLatin1Char('L')))); // title 截断 120
+        CHECK(!text.contains(QString(400, QLatin1Char('d')))); // desc 截断 300
+        CHECK(!text.contains(QString(600, QLatin1Char('u')))); // url 截断 500
+    }
+
     std::printf("[card] 通过 %d 项，失败 %d 项（只读卡片 body.card → Message.card → MessageModel 文本卡片块）\n", g_pass, g_fail);
     return g_fail;
 }
