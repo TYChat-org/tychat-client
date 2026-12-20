@@ -2,6 +2,8 @@
 
 > 状态：**已实施（M0–M6 全部落地，2026-12-14）**
 > 代码在 `client/src/xpr/`，随 `tychat.exe` 构建；本文各里程碑小节标注了实际交付内容与未做项。
+>
+> **时效说明（2026-12-21）**：本文按里程碑追加，前文「未做/待补」仅代表当时状态；后续已覆盖的项包括 HostPanelPull/HostUiAction 派发、via 跨端、requires.plugins 强制、目录内容指纹信任、Kernel 拆出服务（但 Kernel.cpp 仍约 1074 行 > 600 红线）、消息右键动作、消息卡片（只读+交互）、渲染装饰与专属绘制、插件源/更新/回滚、审计落盘与诊断包。状态以各节「2026-12-21 更新」注记与 `docs/xpr-roadmap.md` 为准。
 > 目标版本：TYChat 0.2.0 / 插件契约 apiVersion = 1
 > 一句话：**主程序收缩为内核，其余全部以「贡献能力」的方式由插件接入。**
 
@@ -452,7 +454,7 @@ maxLinesPerPlugin=2000
 > 状态：**已完成（2026-12-14）**。
 >
 > - `EventBus`：13 个主题，订阅式过滤（未订阅不发送），**非阻塞入队 + 下一轮事件循环派发**，队列上限 512 丢最旧，插件停止/崩溃/目录移除时自动退订。
-> - `RpcDispatcher`：实现 `plugin-api.md` 1.1 节的 12 个方法（`HostLog` / `HostNotify` / `ConvList` / `ChatHistory` / `ChatSendAsUser` / `UiStatusbarSet` / `UiPanelUpdate` / `host.config.*` / `host.storage.*` / `HostStop`），未实现方法回 `-32601`。
+> - `RpcDispatcher`：实现 `plugin-api.md` 1.1 节的 12 个方法（`HostLog` / `HostNotify` / `ConvList` / `ChatHistory` / `ChatSendAsUser` / `UiStatusbarSet` / `UiPanelUpdate` / `host.config.*` / `host.storage.*` / `HostStop`），未实现方法回 `-32601`。（2026-12-21 注：后来已扩展到 `HostCommandInvoke` / `HostMessageAction` / `HostCapability*` / `HostCardAction` 等；清单以 protocol 为准。）
 > - 握手后自动订阅清单里的 `subscriptions`，并下发 `HostWelcome`（含 apiVersion / 权限 / 能力 / 槽位）。
 > - `HostCallbacks` 注入：内核通过一组 `std::function` 调用主程序能力，**内核源码里不出现任何业务名词**。
 > - `MainWindow` 接入 5 个事件源：`AuthOk` / `ConnState` / `ConvCreated` / `ConvUpdated` / `PresenceChanged` / `ChatMessageInbound|Outbound`；payload 走白名单投影（`messageToEvent` / `conversationToEvent`），协议字段变化不会直接漏给插件。
@@ -510,8 +512,7 @@ maxLinesPerPlugin=2000
 > - `KvPanelWidget`：插件交 `{label,value,level}` 行，主程序渲染成表格；`level` 决定颜色。
 > - `UiPanelUpdate` 真正生效：内核按 `pluginId/panelId` 存下 payload，kv 面板订阅
 >   `pluginPanelUpdated` 实时刷新，打开面板时从**内核缓存**读初始数据。
-> - **未做**：`HostPanelPull`（面板首次可见时向插件主动要数据）。目前插件只能在 Ready 后自己推，
->   与文档里「禁止 Ready 阶段主动推」存在张力，留到 M3.5 补齐。
+> - ~~未做~~ **已实现（2026-12-21）**：`HostPanelPull`（右侧面板首次可见时内核发请求，插件回 `{}` 后用 `UiPanelUpdate` 推数据，见 protocol §1.2/§1.4）。
 > - `PluginPanel` 增加 `id` 字段，渲染器工厂拿到完整 `PluginInfo` 上下文。
 >
 > 测试：`[m3] 12 项`（未注册返回空、工厂派发、空工厂被拒、kv 行渲染与清空）。
@@ -540,7 +541,7 @@ maxLinesPerPlugin=2000
 > - 五个方法真正受控：`HostNotify` / `ConvList` / `ChatHistory` / `ChatSendAsUser` / `host.storage.*`。
 > - 默认仍为 advisory，存量插件行为不变（评审 P1-2 的过渡策略）。
 >
-> **未做**
+> **未做**（2026-12-21 注：以下两项均已实现——Inbound 管道已接入；首次启用确认框 + 目录内容指纹信任已做（M4.5））
 > - **Inbound 管道**：需要在 `SessionStore` 落库前拦截，涉及模型层改动，留 M4.5。
 > - **首次启用确认框 + 内容指纹信任记录**：需要 UI 交互，面板仍由另一条线在改，留 M4.5。
 >
@@ -656,7 +657,7 @@ maxLinesPerPlugin=2000
 | P2-1 `expandPath` 变量表不全 | ✅ 变量表挪进 `shared/plugin-api.h`（并补齐 `%PROGRAMDATA%`/`%SYSTEMROOT%`/`%PUBLIC%`）；`build-client.ps1` 与 `CMakeLists.txt` 增加 `-I../shared`，代码与文档同源 | M0 |
 | P2-2 装插件要重启主程序 | 采纳：`QFileSystemWatcher` 监听 `ExPlugin/`，变化即 reconcile（依赖 P0-3），排 M2 不做 M4 | M2 |
 | P2-3 两处会过期的事实 | ✅ 已修：删掉「28 个现有基名」的数字、更正「`tool` 至今不加载」的错误表述 | M0 |
-| P2-4 缺回滚方式 | **未做**：门面仍是唯一路径，`TYCHAT_XPR=0` 回退开关待 M1.5 补——M0.5 的回退手段是「删掉 `client/src/xpr/` 并恢复门面直连实现」 | M1.5 |
+| P2-4 缺回滚方式 | **仍未做**（2026-12-21 核对：代码无 `TYCHAT_XPR` 回退开关；`PluginManager` 门面仍是唯一路径；回退手段仍是删掉/回退内核代码） | 未排期 |
 | P2-5 Kernel 职责边界不清 | ✅ 已写入 4.1 节：Kernel 只读文件系统，唯一的写是 QSettings 启用/信任记录 | M0 |
 | 合并 M0 + M1 | 不采纳：M0 已独立完成且全绿，合并只会让已付的代价重复付一次；但 M1 范围按评审建议扩大（含日志与状态） | — |
 | M0.25 契约冻结 | 采纳，作为 M1 前置：先冻结 `docs/plugin-api.md` 四张表再写 `ProcessHost` | M0.25 |
@@ -764,7 +765,7 @@ maxLinesPerPlugin=2000
   点击后把消息快照（`id/sender/text/replyTo/via/seq/ts`，由 `MessageModel::messageAt(row)` 取）发给 `invokeMessageAction`；
   返回 `{text}` → `sendTextNow(text)`（当普通消息发送，仍走 Outbound 管道）；`{handled:true}` / 空结果 → 无操作。
 - 测试：`tests/test_plugin.cpp::testMessageActions`（解析过滤、权限未授予不列出、授权后列出、跨插件同名先者生效、未就绪/未声明返回 false）。
-- 局限：只做了「右键动作」这一半；「角标 / 折叠块 / 链接预览」类结构化渲染扩展点（需要消息级渲染数据契约）仍待设计（建议与 v2 消息卡片一起做）。
+- 局限：只做了「右键动作」这一半；「角标 / 折叠块 / 链接预览」类结构化渲染扩展点（需要消息级渲染数据契约）仍待设计（建议与 v2 消息卡片一起做）。**2026-12-21 已补**：`body.decor`（badges/fold/linkPreview）+ delegate 专属绘制，见下文对应节。
 
 ## 客户端审计落盘（2026-12-20 补）
 
@@ -781,7 +782,7 @@ maxLinesPerPlugin=2000
 - 发送：服务端插件 `host.send(channelId, text, { card: { title, body, fields } })`（内进程核心 `hub.systemMessage(ch, text, card)` 把 card 放进 `body`；进程外 SDK 同签名经 `HostCall Send` 第三参透传）；`sendTo`/`broadcast` 的 `env.body.card` 原样保留。`store` 无需新列（body 以 JSON 存取/转发）。
 - 客户端：`Message::card`（`Message::fromEnvelope` 从 `env.body.card` 取 `QJsonObject`，非对象则空）；`MessageModel::CardRole` 暴露原始 `card`；`TextRole/DisplayRole` 把卡片渲染为只读**文本卡片块**（`┌─ 标题` / `│ 正文` / `│ label：value`，按协议上限截断）——复用现有气泡文本渲染，不改 delegate 高度；后续可把 `CardRole` 换成真正的卡片气泡样式。
 - 测试：`tests/test_card.cpp`（信封 JSON → Envelope → Message.card → MessageModel 文本块；无 card 文本不变；fields 20/ value 200 / title 120 截断）；`hub/test/kernel-host-api.test.js`（`host.send` 第三参 card 落库/回带、不带 card 时无 `body.card`）。
-- 未做（等 v2 契约窗口）：按钮 / 表单 / 卡片内交互（需消息 kind 扩展与 HostUiAction 接通）；卡片气泡专属绘制（高亮/边框/图标）。
+- ~~未做（等 v2 契约窗口）~~ **已补（2026-12-21）**：按钮 / 表单 / 卡片交互已实现（`HostCardAction` + 弹窗表单）；卡片/装饰专属带框绘制已做（见下文）；仍无按钮高亮/图标级视觉细化。
 
 ## 消息渲染装饰 decor（P2 §4.2，2026-12-20）
 
@@ -792,7 +793,7 @@ maxLinesPerPlugin=2000
 - 客户端：`Message::decor`（`fromEnvelope` 读 `env.body.decor`）；`MessageModel::DecorRole` 暴露原始对象；`MetaRole` 末尾追加角标（`· [已翻译]`）；
   `TextRole/DisplayRole` 末尾追加只读文本块：折叠块 `▸ 标题` + `│ 行`，链接预览 `[链接] 标题` + 描述 + URL（按上限截断）。
 - 测试：`tests/test_card.cpp`（decor 解析、MetaRole 角标、TextRole 折叠/预览文本、上限截断）；`hub/test/kernel-host-api.test.js`（host.send 第四参 decor 落库/回带）。
-- 未做：真正可点击的折叠/展开交互与卡片气泡专属绘制（当前为文本块呈现，`DecorRole` 已留升级点）。
+- **2026-12-21 更新**：卡片/装饰专属带框绘制已做（见「卡片 / 装饰专属绘制」节，`TextRole` 已改回纯文本）；**仍缺**：可点击的折叠/展开、链接预览点击。
 
 ## 交互式卡片（P2 §4.1 补完，2026-12-21）
 
@@ -805,4 +806,4 @@ maxLinesPerPlugin=2000
   底部按钮 = `actions` 的按钮 + 表单提交按钮）；点击按钮/提交 → 收集 `values` → `invokeCardAction` → 返回 `{text}` 则 `sendTextNow(text)`（走 Outbound 管道），失败（插件未运行/超时）`setStatusText` 提示。
 - 卡片块（delegate `extraPlainText`）：按钮显示为 `按钮：[批准] [拒绝]`，表单显示为 `表单：原因、环境、强制`；卡片本身仍只读绘制（不就地禁用/回填结果）。
 - 测试：`test_card.cpp`（actions/form/plugin 解析、delegate 尺寸与离屏 paint 不崩）；`test_plugin.cpp::testMessageActions` 增加未就绪 `invokeCardAction` 返回 false；hub `test/kernel-host-api.test.js`（host.send 自动补 `card.plugin`）。
-- 未做：卡片就地状态更新（点击后按钮禁用/结果回填原消息）；卡片消息的发送方（客户端插件/普通用户）发交互卡片（目前服务端插件 `host.send` 可发；`sendTo`/`broadcast` 需自行填 `card.plugin`）。
+- 未做：卡片就地状态更新（点击后按钮禁用/结果回填原消息）；卡片消息的发送方（客户端插件/普通用户）发交互卡片（目前服务端插件 `host.send` 可发；`sendTo`/`broadcast` 需自行填 `card.plugin`）。**截至 2026-12-21 仍如此。**
