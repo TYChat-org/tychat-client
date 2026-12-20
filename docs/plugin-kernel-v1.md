@@ -753,3 +753,15 @@ maxLinesPerPlugin=2000
   另用 Python `zipfile` 外部验证生成的 zip 可正常读取/解压（`namelist`、`testzip()`、JSON 解析均通过）。
 - 局限：本沙盒（workspace-write）里 `QProcess` 管道不可用，**成功权限调用 → AuditLog** 的真实插件调用链（RpcDispatcher→Kernel→AuditLog）
   只有编译与 API 级验证，需在真机/CI 跑一次（进程外插件调受权限方法后导出诊断包看 audit.json）；审计只存内存（未落盘），客户端重启即清。
+
+## 消息右键动作（P2 §4.2，2026-12-20）
+
+- 清单 `contributes.messageActions[]`：`{id, title, permission?}`（`id` 同命令规则 `[a-z][a-z0-9_-]{0,31}`，同插件内重名跳过；
+  `title` ≤60 缺省 id）。解析：`Manifest::parseMessageActions` → `Manifest::messageActions`。
+- `Kernel::messageActions()`：已授权（声明了 permission 的须已信任且授予）、跨插件同 id 先扫描到者生效；`Kernel::invokeMessageAction(pluginId, action, messageJson, done)`
+  发 `HostMessageAction {action, message}`（超时 5 s；未声明/未授权/未就绪返回 false 且不回调；trace 日志 `[trace] → HostMessageAction #id`）。`PluginManager` 门面转发。
+- UI：`MainWindow` 的消息列表（`m_chatView`）设 `Qt::CustomContextMenu` → `onChatContextMenu`：右键消息 → 菜单列出所有可用动作（`title`）→
+  点击后把消息快照（`id/sender/text/replyTo/via/seq/ts`，由 `MessageModel::messageAt(row)` 取）发给 `invokeMessageAction`；
+  返回 `{text}` → `sendTextNow(text)`（当普通消息发送，仍走 Outbound 管道）；`{handled:true}` / 空结果 → 无操作。
+- 测试：`tests/test_plugin.cpp::testMessageActions`（解析过滤、权限未授予不列出、授权后列出、跨插件同名先者生效、未就绪/未声明返回 false）。
+- 局限：只做了「右键动作」这一半；「角标 / 折叠块 / 链接预览」类结构化渲染扩展点（需要消息级渲染数据契约）仍待设计（建议与 v2 消息卡片一起做）。

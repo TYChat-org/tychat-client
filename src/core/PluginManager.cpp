@@ -280,6 +280,17 @@ bool PluginManager::pipelineBusy() const
     return m_kernel->pipelineBusy();
 }
 
+QList<xpr::MessageActionInfo> PluginManager::messageActions() const
+{
+    return m_kernel->messageActions();
+}
+
+bool PluginManager::invokeMessageAction(const QString &pluginId, const QString &action, const QJsonObject &message,
+                                        std::function<void(bool, const QJsonObject &)> done)
+{
+    return m_kernel->invokeMessageAction(pluginId, action, message, done);
+}
+
 xpr::TrustInfo PluginManager::trustInfo(const QString &id) const
 {
     return m_kernel->trustInfo(id);

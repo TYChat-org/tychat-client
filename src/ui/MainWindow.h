@@ -85,6 +85,8 @@ private:
     void completeCommandFromPopup();
     /** 把 text 当普通消息发送（Outbound 管道 → 发送 → 本地回显） */
     void sendTextNow(const QString &text);
+    /** 消息列表右键菜单：插件消息动作（contributes.messageActions → HostMessageAction） */
+    void onChatContextMenu(const QPoint &pos);
     void updateTrayUnread();
     void notifyNewMessage(const QString &channel, const tychat::Message &msg);
     void refreshConversationList();

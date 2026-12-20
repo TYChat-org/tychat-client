@@ -70,6 +70,23 @@ struct CommandInfo
     QString pluginId;
 };
 
+/** 插件声明的消息右键动作（contributes.messageActions[]） */
+struct MessageActionContribution
+{
+    QString id;          // [a-z][a-z0-9_-]{0,31}
+    QString title;       // 菜单显示文字（≤60；缺省 id）
+    QString permission;  // 可选：调用需要的权限
+};
+
+/** 可用消息动作的投影（Kernel::messageActions()）：id 全局唯一（先扫描到者生效） */
+struct MessageActionInfo
+{
+    QString id;
+    QString title;
+    QString permission;
+    QString pluginId;
+};
+
 /** 生效的能力提供者（Kernel::capabilityProviders()）：name 全局唯一（扫描顺序先者生效） */
 struct CapabilityInfo
 {
@@ -177,6 +194,7 @@ struct Manifest
     QList<ConfigField> configFields;
     /** 斜杠命令声明（contributes.commands） */
     QList<CommandContribution> commands;
+    QList<MessageActionContribution> messageActions;
 
     // ---- 兼容层派生字段 ----
     // 由 v1 的 type 字段（server/tool/builtin）反推而来，仅供 PluginManager 门面投影，

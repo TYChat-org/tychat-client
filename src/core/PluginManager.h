@@ -203,6 +203,12 @@ public:
                        const QString &conversationId,
                        std::function<void(bool, const QJsonObject &)> done = nullptr);
 
+    /** 当前可用的消息右键动作（contributes.messageActions，已授权、全局去重） */
+    QList<xpr::MessageActionInfo> messageActions() const;
+    /** 调插件执行消息右键动作（HostMessageAction）；未声明/未授权/未就绪返回 false（不回调） */
+    bool invokeMessageAction(const QString &pluginId, const QString &action, const QJsonObject &message,
+                             std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
+
     /** 开发者模式：直接加载未打包的插件目录（--plugin-dev-dir） */
     void setDevDirs(const QStringList &dirs);
     /** 开发者模式：RPC 追踪开关（[trace] 日志） */

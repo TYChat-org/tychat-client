@@ -99,6 +99,35 @@ QList<CommandContribution> parseCommands(const QJsonArray &arr)
     return out;
 }
 
+/** 解析 contributes.messageActions[]：id 同命令规则（小写）；非法/重名跳过 */
+QList<MessageActionContribution> parseMessageActions(const QJsonArray &arr)
+{
+    QList<MessageActionContribution> out;
+    QSet<QString> seen;
+    for (const QJsonValue &av : arr) {
+        if (!av.isObject()) continue;
+        const QJsonObject ao = av.toObject();
+        MessageActionContribution a;
+        a.id = trimmedString(ao, QStringLiteral("id")).toLower();
+        bool ok = a.id.size() >= 1 && a.id.size() <= 32
+                  && a.id.at(0) >= QLatin1Char('a') && a.id.at(0) <= QLatin1Char('z');
+        for (int i = 1; ok && i < a.id.size(); ++i) {
+            const QChar ch = a.id.at(i);
+            const bool good = (ch >= QLatin1Char('a') && ch <= QLatin1Char('z'))
+                              || (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+                              || ch == QLatin1Char('_') || ch == QLatin1Char('-');
+            if (!good) ok = false;
+        }
+        if (!ok || seen.contains(a.id)) continue;
+        a.title = ao.value(QStringLiteral("title")).toString().trimmed().left(60);
+        if (a.title.isEmpty()) a.title = a.id;
+        a.permission = trimmedString(ao, QStringLiteral("permission"));
+        seen.insert(a.id);
+        out.append(a);
+    }
+    return out;
+}
+
 /** 解析 v2 的 contributes.menus[]，也接受 v1 的 ui.menu[] 同构数组。 */
 void parseMenus(const QJsonArray &arr, const QString &pluginId, QList<MenuContribution> *out)
 {
@@ -252,6 +281,7 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
         parseMenus(contributes.value(QStringLiteral("menus")).toArray(), m.id, &m.menus);
         m.configFields = parseConfigFields(contributes.value(QStringLiteral("configuration")).toObject());
         m.commands = parseCommands(contributes.value(QStringLiteral("commands")).toArray());
+        m.messageActions = parseMessageActions(contributes.value(QStringLiteral("messageActions")).toArray());
 
         for (const QJsonValue &pv : contributes.value(QStringLiteral("panels")).toArray()) {
             if (pv.isObject()) parsePanel(pv.toObject(), m.id, &m.panels);

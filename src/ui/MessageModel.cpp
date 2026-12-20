@@ -104,3 +104,11 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
 }
 
 } // namespace tychat
+
+namespace tychat {
+Message MessageModel::messageAt(int row) const
+{
+    if (row < 0 || row >= m_msgs.size()) return Message();
+    return m_msgs.at(row);
+}
+} // namespace tychat

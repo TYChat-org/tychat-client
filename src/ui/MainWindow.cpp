@@ -21,6 +21,7 @@
 #include <QListView>
 #include <QListWidget>
 #include <QMap>
+#include <QAction>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
@@ -39,6 +40,7 @@
 #include "ui/ConversationDelegate.h"
 #include "ui/LoginDialog.h"
 #include "ui/MessageBubbleDelegate.h"
+#include "core/PluginManager.h"
 #include "ui/MessageModel.h"
 #include "ui/PluginManagerPanel.h"
 #include "ui/PluginTrust.h"
@@ -548,6 +550,8 @@ void MainWindow::buildUi()
 
     m_chatView = new BubbleListView(centerPanel);
     m_chatView->setModel(m_chatModel);
+    m_chatView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_chatView, &QWidget::customContextMenuRequested, this, &MainWindow::onChatContextMenu);
     m_chatView->setItemDelegate(m_bubbleDelegate);
     centerLayout->addWidget(m_chatView, 1);
 
@@ -1576,6 +1580,42 @@ void MainWindow::sendCurrent()
     }
 
     sendTextNow(text);
+}
+
+void MainWindow::onChatContextMenu(const QPoint &pos)
+{
+    if (!m_chatView || !m_chatModel || !m_plugins) return;
+    const QModelIndex idx = m_chatView->indexAt(pos);
+    if (!idx.isValid()) return;
+    const Message msg = m_chatModel->messageAt(idx.row());
+    if (msg.id.isEmpty()) return;
+    const QList<xpr::MessageActionInfo> actions = m_plugins->messageActions();
+    if (actions.isEmpty()) return;
+
+    QJsonObject mo;
+    mo.insert(QStringLiteral("id"), msg.id);
+    mo.insert(QStringLiteral("sender"), msg.sender);
+    mo.insert(QStringLiteral("text"), msg.text);
+    if (!msg.replyTo.isEmpty()) mo.insert(QStringLiteral("replyTo"), msg.replyTo);
+    if (!msg.via.isEmpty()) mo.insert(QStringLiteral("via"), msg.via);
+    mo.insert(QStringLiteral("seq"), double(msg.seq));
+    mo.insert(QStringLiteral("ts"), double(msg.ts));
+
+    QMenu menu(this);
+    for (const xpr::MessageActionInfo &a : actions) {
+        QAction *act = menu.addAction(a.title.isEmpty() ? a.id : a.title);
+        const QString pluginId = a.pluginId;
+        const QString actionId = a.id;
+        connect(act, &QAction::triggered, this, [this, pluginId, actionId, mo]() {
+            if (!m_plugins) return;
+            m_plugins->invokeMessageAction(pluginId, actionId, mo, [this](bool ok, const QJsonObject &result) {
+                if (!ok) return;
+                const QString text = result.value(QStringLiteral("text")).toString();
+                if (!text.isEmpty()) sendTextNow(text);
+            });
+        });
+    }
+    menu.exec(m_chatView->viewport()->mapToGlobal(pos));
 }
 
 void MainWindow::sendTextNow(const QString &text)

@@ -646,6 +646,62 @@ bool Kernel::invokeCommand(const QString &pluginId, const QString &command, cons
     return true;
 }
 
+QList<MessageActionInfo> Kernel::messageActions() const
+{
+    QList<MessageActionInfo> out;
+    QSet<QString> seen;
+    for (const Manifest &m : m_manifests) {
+        if (!m.valid) continue;
+        for (const MessageActionContribution &a : m.messageActions) {
+            const QString id = a.id.toLower();
+            if (id.isEmpty() || seen.contains(id)) continue;
+            if (!a.permission.isEmpty() && !isAuthorized(m.id, a.permission)) continue;
+            MessageActionInfo info;
+            info.id = id;
+            info.title = a.title;
+            info.permission = a.permission;
+            info.pluginId = m.id;
+            out.append(info);
+            seen.insert(id);
+        }
+    }
+    return out;
+}
+
+bool Kernel::invokeMessageAction(const QString &pluginId, const QString &action, const QJsonObject &message,
+                                 std::function<void(bool, const QJsonObject &)> done)
+{
+    if (action.isEmpty() || !m_pipelineService) return false;
+    const Manifest *m = findByIdPtr(pluginId);
+    if (!m) return false;
+
+    bool declared = false;
+    for (const MessageActionContribution &a : m->messageActions) {
+        if (a.id.compare(action, Qt::CaseInsensitive) != 0) continue;
+        declared = true;
+        if (!a.permission.isEmpty() && !isAuthorized(pluginId, a.permission)) return false;
+        break;
+    }
+    if (!declared) return false;
+
+    ProcessHost *host = m_hosts.value(pluginId);
+    if (!host || host->state() != PluginState::Ready || !host->channel()) return false;
+
+    QJsonObject params;
+    params.insert(QStringLiteral("action"), action);
+    params.insert(QStringLiteral("message"), message);
+    const int callId = host->channel()->call(QString::fromLatin1(methods::kHostMessageAction), params,
+                                             kUiRequestTimeoutMs);
+    if (m_trace) {
+        m_log->append(pluginId,
+                      QStringLiteral("[trace] → HostMessageAction #%1").arg(callId), false);
+    }
+    m_pipelineService->track(pluginId, callId, [done](bool ok, const QJsonObject &result) {
+        if (done) done(ok, result);
+    });
+    return true;
+}
+
 QList<CapabilityInfo> Kernel::capabilityProviders() const
 {
     QList<CapabilityInfo> out;

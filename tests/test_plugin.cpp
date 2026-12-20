@@ -925,6 +925,52 @@ static void testDevDirs()
     CHECK(k.removedIds().contains(QStringLiteral("dev-a")));
 }
 
+static void testMessageActions()
+{
+    const QString root = makeRoot(QStringLiteral("message-actions"));
+    QJsonObject a1; a1.insert("id", "translate"); a1.insert("title", "翻译"); a1.insert("permission", "Notify");
+    QJsonObject a2; a2.insert("id", "summarize"); a2.insert("title", "总结");
+    QJsonObject a3; a3.insert("id", "Bad Id!"); a3.insert("title", "x");
+    QJsonObject a4; a4.insert("id", "translate"); a4.insert("title", "dup");
+    QJsonObject contributes; contributes.insert("messageActions", QJsonArray{ a1, a2, a3, a4 });
+    QJsonObject ma = baseManifest(QStringLiteral("acta"));
+    ma.insert("permissions", QJsonArray{ QStringLiteral("Notify") });
+    ma.insert("contributes", contributes);
+    writePlugin(root, QStringLiteral("acta"), ma);
+
+    QJsonObject a5; a5.insert("id", "summarize"); a5.insert("title", "dup2");
+    QJsonObject c2; c2.insert("messageActions", QJsonArray{ a5 });
+    QJsonObject mb = baseManifest(QStringLiteral("actb"));
+    mb.insert("contributes", c2);
+    writePlugin(root, QStringLiteral("actb"), mb);
+
+    xpr::Kernel k;
+    xpr::MemoryTrustStore store;
+    k.setTrustStore(&store);
+    CHECK_EQ(k.scan(root), 2);
+
+    auto ids = [&k]() {
+        QStringList n;
+        for (const xpr::MessageActionInfo &a : k.messageActions()) n.append(a.id);
+        return n;
+    };
+    CHECK(ids().contains(QStringLiteral("summarize")));
+    CHECK(!ids().contains(QStringLiteral("translate")));
+    CHECK(!ids().contains(QStringLiteral("bad id!")));
+
+    k.trustWithGrants(QStringLiteral("acta"), QStringList{ QStringLiteral("Notify") });
+    CHECK(ids().contains(QStringLiteral("translate")));
+    CHECK_EQ(ids().count(QStringLiteral("translate")), 1);
+    for (const xpr::MessageActionInfo &a : k.messageActions()) {
+        if (a.id == QStringLiteral("translate") || a.id == QStringLiteral("summarize"))
+            CHECK_EQ(a.pluginId, QStringLiteral("acta"));
+    }
+
+    CHECK(!k.invokeMessageAction(QStringLiteral("acta"), QStringLiteral("translate"), QJsonObject{{QStringLiteral("id"), QStringLiteral("m1")}}));
+    CHECK(!k.invokeMessageAction(QStringLiteral("acta"), QStringLiteral("nope"), QJsonObject()));
+    CHECK(!k.invokeMessageAction(QStringLiteral("acta"), QStringLiteral("summarize"), QJsonObject()));
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -953,6 +999,7 @@ int runPluginTests()
     testDependencyCycle();
     testRequiresPluginsEnforced();
     testCommands();
+    testMessageActions();
     testCapabilityProviders();
     testDevDirs();
     testExpandPathVariables();

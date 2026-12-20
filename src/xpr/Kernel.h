@@ -178,6 +178,18 @@ public:
                        const QString &conversationId,
                        std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
 
+    // ---- 消息右键动作（P2 §4.2）----
+
+    /** 当前可用的消息动作（已授权、全局 id 去重、按扫描顺序） */
+    QList<MessageActionInfo> messageActions() const;
+
+    /**
+     * 调插件执行消息右键动作：发 HostMessageAction {action, message}（超时 5 s）。
+     * 未声明 / 未授权 / 插件未 Ready 时返回 false 且不回调。
+     */
+    bool invokeMessageAction(const QString &pluginId, const QString &action, const QJsonObject &message,
+                             std::function<void(bool ok, const QJsonObject &result)> done = nullptr);
+
     // ---- 插件间能力调用（capabilities + HostCapability*）----
 
     /**

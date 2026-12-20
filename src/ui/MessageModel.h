@@ -47,6 +47,9 @@ public:
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role) const override;
 
+    /** 取第 row 条消息的快照（row 越界返回空 Message） */
+    Message messageAt(int row) const;
+
 private:
     QString metaText(const Message &m) const;
 
