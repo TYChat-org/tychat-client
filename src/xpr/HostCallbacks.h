@@ -18,9 +18,9 @@ namespace xpr {
  */
 struct HostCallbacks
 {
-    /** 以用户身份发消息；成功返回消息 id（失败返回空并写 error） */
+    /** 以用户身份发消息；成功返回消息 id（失败返回空并写 error）；card 可选（插件发卡片时内核已强制 card.plugin=插件 id） */
     std::function<QString(const QString &conversationId, const QString &text,
-                          const QString &viaPluginId, QString *error)>
+                          const QString &viaPluginId, const QJsonObject &card, QString *error)>
         sendMessage;
 
     /** 会话列表（插件可见字段子集） */

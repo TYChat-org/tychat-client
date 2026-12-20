@@ -132,7 +132,7 @@ HostCallbacks FakeHost::callbacks()
     HostCallbacks cb;
 
     cb.sendMessage = [this](const QString &conv, const QString &text, const QString &via,
-                            QString *error) -> QString {
+                            const QJsonObject &, QString *error) -> QString {
         ++sendCount;
         lastConversation = conv;
         lastText = text;

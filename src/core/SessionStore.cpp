@@ -206,7 +206,7 @@ int SessionStore::appendBatch(const QString &channel, const QList<Envelope> &msg
 
 Message SessionStore::appendLocal(const QString &channel, const QString &id, const QString &text,
                                   const QString &selfId, const QString &replyTo,
-                                  const QString &via)
+                                  const QString &via, const QJsonObject &card)
 {
     Message m;
     m.id = id.isEmpty() ? Envelope::newId() : id;
@@ -214,6 +214,7 @@ Message SessionStore::appendLocal(const QString &channel, const QString &id, con
     m.text = text;
     m.replyTo = replyTo;
     m.via = via;
+    m.card = card;
     m.ts = QDateTime::currentMSecsSinceEpoch();
     m.seq = 0;
     m.mine = true;

@@ -187,8 +187,20 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
             return;
         }
 
+        // 可选 card（P2 §4.1）：客户端插件经 ChatSendAsUser 发卡片；强制 card.plugin = 本插件 id（交互路由回自己）
+        QJsonObject card;
+        const QJsonValue cardVal = params.value(QStringLiteral("card"));
+        if (!cardVal.isUndefined() && !cardVal.isNull()) {
+            if (!cardVal.isObject()) {
+                channel->sendError(id, errors::kInvalidParams, QStringLiteral("card 必须是对象"));
+                return;
+            }
+            card = cardVal.toObject();
+            card.insert(QStringLiteral("plugin"), pluginId);
+        }
+
         QString err;
-        const QString messageId = m_callbacks.sendMessage(conv, text, pluginId, &err);
+        const QString messageId = m_callbacks.sendMessage(conv, text, pluginId, card, &err);
         if (messageId.isEmpty()) {
             channel->sendError(id, errors::kInvalidState,
                                err.isEmpty() ? QStringLiteral("发送失败") : err);

@@ -266,7 +266,7 @@ static QJsonObject dispatchOnce(RpcDispatcher &dispatcher, RpcChannel &channel,
 static HostCallbacks countingCallbacks(int *convCalls)
 {
     HostCallbacks cb;
-    cb.sendMessage = [](const QString &, const QString &, const QString &, QString *) -> QString {
+    cb.sendMessage = [](const QString &, const QString &, const QString &, const QJsonObject &, QString *) -> QString {
         return QString();
     };
     cb.conversations = [convCalls]() {

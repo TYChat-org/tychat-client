@@ -260,18 +260,18 @@ MainWindow::MainWindow(QWidget *parent)
     {
         xpr::HostCallbacks cb;
         cb.sendMessage = [this](const QString &conv, const QString &text, const QString &via,
-                                QString *error) -> QString {
+                                const QJsonObject &card, QString *error) -> QString {
             if (m_net->state() != NetClient::State::Ready) {
                 if (error) *error = QStringLiteral("连接未就绪");
                 return QString();
             }
-            const QString id = m_net->sendMessage(conv, text, QString(), via);
+            const QString id = m_net->sendMessage(conv, text, QString(), via, card);
             if (id.isEmpty()) {
                 if (error) *error = QStringLiteral("发送失败");
                 return QString();
             }
-            // via 随信封发往 Hub 落库/广播（其它端也显示）；本地气泡同样显示「由 XX 插件代发」
-            m_store->appendLocal(conv, id, text, m_net->userId(), QString(), via);
+            // via 随信封发往 Hub 落库/广播（其它端也显示）；本地气泡同样显示「由 XX 插件代发」；card 随本地回显保留
+            m_store->appendLocal(conv, id, text, m_net->userId(), QString(), via, card);
             return id;
         };
         cb.conversations = [this]() -> QJsonArray {

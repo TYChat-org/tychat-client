@@ -849,3 +849,13 @@ maxLinesPerPlugin=2000
 - `MainWindow::onChatClicked`：构造交互对话框前按 `doneActions` 过滤——已完成动作不出现、已提交表单（`form.submitAction`）不再出现提交按钮；若无可操作项，继续走折叠/链接点击逻辑。
 - 按钮成功回调（`invokeCardAction` 返回 ok）里 `markCardActionDone(row, actionId)` → `dataChanged`；`MessageBubbleDelegate::extraPlainText` 按 `CardDoneRole` 回填 `[✓ label]`、表单 `（✓ 已提交）`；失败不标记。
 - 测试：`tests/test_card.cpp`（空初始 / 标记后 `cardDoneActions` 与 `CardDoneRole` 含该动作 / 幂等不重复 / 越界忽略 / `setMessages` 清空 / delegate sizeHint 正常）。
+
+## 客户端插件发送交互卡片（2026-12-21 补）
+
+- `ChatSendAsUser` 支持可选 params `card`（对象）：`RpcDispatcher` 校验后**强制** `card.plugin = 发起插件 id`（忽略插件传入的 plugin），
+  经 `HostCallbacks::sendMessage(conv, text, viaPluginId, card, &err)` → `NetClient::sendMessage(..., card)`（Envelope body 带 `card`）→ Hub 落库/转发；
+  本地回显 `SessionStore::appendLocal(..., via, card)` 保留卡片。
+- Hub 落库/广播保留 `body.card`（≤16 KiB，对象校验）；`host.sendTo`/`host.broadcast` 未填 `card.plugin` 时由服务端内核自动补发送方 id。
+- 交互路由：`card.plugin` 指向的插件需在本机运行（客户端 `invokeCardAction`）；客户端插件发出的卡片在未安装该插件的其它端点击会提示插件未运行/未响应。
+- 普通用户目前没有「创作卡片消息」的输入 UI（仍只能由插件发出）。
+- 测试：`hub/test/hub.test.js`、`hub/test/kernel-host-api.test.js`；客户端路径（RpcDispatcher/NetClient/appendLocal）为编译与审阅验证（需要真实进程插件的 e2e 未做）。

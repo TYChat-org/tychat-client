@@ -119,7 +119,7 @@ public:
     /** 本地乐观插入自己发的消息（Pending）；id 由 NetClient 生成以保证 ack 能对上 */
     Message appendLocal(const QString &channel, const QString &id, const QString &text,
                         const QString &selfId, const QString &replyTo = QString(),
-                        const QString &via = QString());
+                        const QString &via = QString(), const QJsonObject &card = QJsonObject());
 
     /** 收到 ack：把 pending 消息置为 Sent 并写入权威 seq */
     bool confirmMessage(const QString &clientId, qint64 seq);

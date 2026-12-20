@@ -81,7 +81,7 @@ void NetClient::disconnectFromHost()
 }
 
 QString NetClient::sendMessage(const QString &to, const QString &text, const QString &replyTo,
-                               const QString &via)
+                               const QString &via, const QJsonObject &card)
 {
     if (m_state != State::Ready) return QString();
     if (text.isEmpty()) return QString();
@@ -89,6 +89,7 @@ QString NetClient::sendMessage(const QString &to, const QString &text, const QSt
     Envelope env = Envelope::make(QString::fromLatin1(proto::MsgType::kChatSend), m_userId, to);
     env.body.insert(QStringLiteral("kind"), QStringLiteral("text"));
     env.body.insert(QStringLiteral("text"), text);
+    if (!card.isEmpty()) env.body.insert(QStringLiteral("card"), card);
     if (!replyTo.isEmpty()) env.replyTo = replyTo;
     if (!via.isEmpty()) env.via = via;
 
