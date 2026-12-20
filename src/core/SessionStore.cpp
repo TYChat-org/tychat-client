@@ -38,6 +38,7 @@ Message Message::fromEnvelope(const Envelope &env, const QString &selfId)
     m.ts = env.ts;
     m.replyTo = env.replyTo;
     m.via = env.via;
+    m.card = env.body.value(QStringLiteral("card")).toObject();
     m.mine = (!selfId.isEmpty() && env.from == selfId);
     m.status = Status::Sent;
 

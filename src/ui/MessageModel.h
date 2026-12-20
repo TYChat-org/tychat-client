@@ -28,6 +28,7 @@ public:
         FileIdRole,
         FileNameRole,
         FileSizeRole,
+        CardRole,   // 只读卡片（QJsonObject，env.body.card）
     };
     Q_ENUM(Role)
 

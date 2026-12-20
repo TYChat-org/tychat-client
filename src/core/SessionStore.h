@@ -39,6 +39,9 @@ struct Message
     QString text;
     QString replyTo;
 
+    /** 只读消息卡片（env.body.card，可选；见 protocol/docs/plugin-api.md §5） */
+    QJsonObject card;
+
     /** 代发标记：非空表示这条消息由该插件以用户身份发出（显示「由 XX 插件代发」） */
     QString via;
 

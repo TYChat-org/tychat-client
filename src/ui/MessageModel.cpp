@@ -1,10 +1,35 @@
 #include "ui/MessageModel.h"
+#include <QJsonArray>
+#include <QJsonObject>
 
 #include <QDateTime>
 
 #include <algorithm>
 
 namespace tychat {
+
+// 只读卡片 → 纯文本卡片块（┌─ 标题 / │ 正文 / │ label：value），按协议上限截断（title 120 / body 4000 / fields 20 / label 40 / value 200）。
+static QString cardText(const QJsonObject &card)
+{
+    if (card.isEmpty()) return QString();
+    QString out = QStringLiteral("\n\n");
+    const QString title = card.value(QStringLiteral("title")).toString().trimmed().left(120);
+    const QString body = card.value(QStringLiteral("body")).toString().trimmed().left(4000);
+    if (!title.isEmpty()) out += QStringLiteral("┌─ %1\n").arg(title);
+    if (!body.isEmpty()) {
+        const QStringList lines = body.split(QLatin1Char('\n'));
+        for (const QString &line : lines) out += QStringLiteral("│ %1\n").arg(line);
+    }
+    const QJsonArray fields = card.value(QStringLiteral("fields")).toArray();
+    const int n = qMin(fields.size(), 20);
+    for (int i = 0; i < n; ++i) {
+        const QJsonObject fo = fields.at(i).toObject();
+        const QString label = fo.value(QStringLiteral("label")).toString().left(40);
+        const QString value = fo.value(QStringLiteral("value")).toString().left(200);
+        out += QStringLiteral("│ %1：%2\n").arg(label, value);
+    }
+    return out;
+}
 
 MessageModel::MessageModel(QObject *parent)
     : QAbstractListModel(parent)
@@ -77,7 +102,9 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
     switch (role) {
     case Qt::DisplayRole:
     case TextRole:
-        return m.text;
+        return m.card.isEmpty() ? m.text : m.text + cardText(m.card);
+    case CardRole:
+        return m.card;
     case IdRole:
         return m.id;
     case SenderRole:

@@ -774,3 +774,11 @@ maxLinesPerPlugin=2000
   删除 `.2`、`.1`→`.2`、当前→`.1`；历史文件保留 2 个。写失败静默（不阻塞调用）。
 - 加载：`setFilePath` 时按 `.2`→`.1`→当前 顺序读回，坏行跳过，只保留最近 500 条（含上一会话历史；诊断包 `audit.json` 即由此内存 json 生成）。
 - 测试：`tests/test_diag.cpp`（落盘后新实例读回 3 条、轮转产生 `.1`、合并历史后最近一条为最后一次记录）。
+
+## 只读消息卡片（P2 §4.1 最小版，2026-12-20）
+
+- 协议：消息 `body.card`（`kind=text` 时可选）：`{title?, body?, fields?: [{label, value}]}`，上限 title 120 / body 4000 / fields 20 项 ×（label 40 / value 200），纯文本只读（无按钮/表单/交互）。见 `protocol/docs/plugin-api.md §5`。
+- 发送：服务端插件 `host.send(channelId, text, { card: { title, body, fields } })`（内进程核心 `hub.systemMessage(ch, text, card)` 把 card 放进 `body`；进程外 SDK 同签名经 `HostCall Send` 第三参透传）；`sendTo`/`broadcast` 的 `env.body.card` 原样保留。`store` 无需新列（body 以 JSON 存取/转发）。
+- 客户端：`Message::card`（`Message::fromEnvelope` 从 `env.body.card` 取 `QJsonObject`，非对象则空）；`MessageModel::CardRole` 暴露原始 `card`；`TextRole/DisplayRole` 把卡片渲染为只读**文本卡片块**（`┌─ 标题` / `│ 正文` / `│ label：value`，按协议上限截断）——复用现有气泡文本渲染，不改 delegate 高度；后续可把 `CardRole` 换成真正的卡片气泡样式。
+- 测试：`tests/test_card.cpp`（信封 JSON → Envelope → Message.card → MessageModel 文本块；无 card 文本不变；fields 20/ value 200 / title 120 截断）；`hub/test/kernel-host-api.test.js`（`host.send` 第三参 card 落库/回带、不带 card 时无 `body.card`）。
+- 未做（等 v2 契约窗口）：按钮 / 表单 / 卡片内交互（需消息 kind 扩展与 HostUiAction 接通）；卡片气泡专属绘制（高亮/边框/图标）。
