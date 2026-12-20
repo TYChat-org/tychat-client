@@ -752,8 +752,9 @@ maxLinesPerPlugin=2000
 - 插件管理面板新增按钮 **「导出诊断包…」**：保存为 `*.zip`（默认名 `TYChat-diagnostics-<时间戳>.zip`），成功后提示路径。
 - 测试 `tests/test_diag.cpp`（28 项：AuditLog 记录/上限/JSON 字段；buildZip 的 PK 头、文件名、EOCD 与条目数；exportBundle 生成含 4 个 JSON/文本文件的 zip）；
   另用 Python `zipfile` 外部验证生成的 zip 可正常读取/解压（`namelist`、`testzip()`、JSON 解析均通过）。
-- 局限：本沙盒（workspace-write）里 `QProcess` 管道不可用，**成功权限调用 → AuditLog** 的真实插件调用链（RpcDispatcher→Kernel→AuditLog）
-  只有编译与 API 级验证，需在真机/CI 跑一次（进程外插件调受权限方法后导出诊断包看 audit.json）；审计只存内存（未落盘），客户端重启即清。
+- ~~局限：本沙盒（workspace-write）里 `QProcess` 管道不可用…审计只存内存（未落盘）…~~ **2026-12-21 已过时/已补**：
+  - 成功权限调用 → AuditLog 的真实插件调用链已由 `tests/test_e2e_proc.cpp`（`e2eaudit` 真进程插件：握手回包后调 `HostNotify` → 权限通过 → `AuditLog` 记录 → `Diagnostics::exportBundle` 导出 zip 含 `HostNotify`/`Notify`/`e2eaudit`/`manifest.json`）端到端验证（`[e2e-proc]` 29/0）；
+  - 客户端审计已落盘（`AppDataLocation/audit.jsonl` 轮转 + 历史加载，见「客户端审计落盘」节），重启不清。
 
 ## 消息右键动作（P2 §4.2，2026-12-20）
 

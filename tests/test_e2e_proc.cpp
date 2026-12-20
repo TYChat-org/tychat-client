@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QProcess>
 #include <QEventLoop>
@@ -14,6 +15,9 @@
 #include <cstdio>
 #include <functional>
 
+#include "core/Diagnostics.h"
+#include "core/PluginManager.h"
+#include "xpr/HostCallbacks.h"
 #include "xpr/Kernel.h"
 #include "xpr/TrustStore.h"
 
@@ -230,7 +234,94 @@ send({ jsonrpc: '2.0', id: 'hello', method: 'PluginHello', params: { apiVersion:
 
     k.stop(QStringLiteral("e2ecaller"));
     k.stop(QStringLiteral("e2eprov"));
-    std::printf("[e2e-proc] 通过 %d 项，失败 %d 项（真进程 HostCommandInvoke→HostCapabilityCall→HostCapabilityInvoke）\n",
+
+    // ---- 成功权限调用 → AuditLog → 诊断包 端到端（P2 §4.3 收尾）----
+    {
+        const QString auditDir = root + QStringLiteral("/ExPlugin/e2eaudit");
+        QDir().mkpath(auditDir);
+        if (!QFileInfo::exists(auditDir + QStringLiteral("/node.exe")))
+            CHECK(QFile::copy(node, auditDir + QStringLiteral("/node.exe")));
+        const QByteArray auditJs = R"JS(
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  let msg; try { msg = JSON.parse(line); } catch { return; }
+  // 客户端进程插件没有 Activate 请求：握手 = 插件发 PluginHello、内核回 result；等握手回包后再发受权限调用
+  if (msg.method === undefined && msg.id === 'hello') {
+    setTimeout(() => {
+      send({ jsonrpc: '2.0', id: 2001, method: 'HostNotify', params: { title: '审计测试', body: '来自 e2eaudit' } });
+    }, 50);
+  } else if (msg.method === 'HostShutdown') {
+    process.exit(0);
+  }
+});
+send({ jsonrpc: '2.0', id: 'hello', method: 'PluginHello', params: { apiVersion: 1, pluginVersion: '1.0.0' } });
+)JS";
+        CHECK(writeFile(auditDir + QStringLiteral("/plugin.json"),
+                        QJsonDocument(manifest(QStringLiteral("e2eaudit"), QJsonArray{QStringLiteral("Notify")},
+                                               QJsonArray{})).toJson()));
+        CHECK(writeFile(auditDir + QStringLiteral("/main.cjs"), auditJs));
+
+        const QString oldOrg = QCoreApplication::organizationName();
+        const QString oldApp = QCoreApplication::applicationName();
+        QCoreApplication::setOrganizationName(QStringLiteral("TYChat-Tests"));
+        QCoreApplication::setApplicationName(QStringLiteral("tychat-e2e-audit"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        const QString cfgDir = QDir(QCoreApplication::applicationDirPath())
+                                   .absoluteFilePath(QStringLiteral("../../tmp/e2e-audit-settings"));
+        QDir(cfgDir).removeRecursively();
+        QDir().mkpath(cfgDir);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, cfgDir);
+
+        tychat::PluginManager mgr;
+        xpr::HostCallbacks cb;
+        cb.notify = [](const QString &, const QString &, const QString &) {};
+        mgr.setHostCallbacks(cb);
+        CHECK(mgr.scan(root) == 3);
+        const tychat::PluginInfo ai = mgr.findById(QStringLiteral("e2eaudit"));
+        CHECK(ai.valid);
+        mgr.trustWithGrants(QStringLiteral("e2eaudit"), QStringList{QStringLiteral("Notify")});
+        QString err2;
+        mgr.setTraceEnabled(true);
+        CHECK(mgr.launch(ai, &err2));
+        CHECK(waitUntil([&]() { return mgr.stateOf(QStringLiteral("e2eaudit")) == xpr::PluginState::Ready; }, 8000));
+        auto auditHit = [&mgr]() {
+            for (const QJsonValue &v : mgr.auditJson()) {
+                const QJsonObject o = v.toObject();
+                if (o.value(QStringLiteral("pluginId")).toString() == QStringLiteral("e2eaudit")
+                    && o.value(QStringLiteral("method")).toString() == QStringLiteral("HostNotify")
+                    && o.value(QStringLiteral("permission")).toString() == QStringLiteral("Notify")
+                    && o.value(QStringLiteral("ok")).toBool())
+                    return true;
+            }
+            return false;
+        };
+        const bool hit = waitUntil(auditHit, 8000);
+        if (!hit) {
+            std::fprintf(stderr, "e2e-audit: audit=%s\n",
+                         QJsonDocument(mgr.auditJson()).toJson(QJsonDocument::Compact).constData());
+            std::fprintf(stderr, "e2e-audit: log=%s\n",
+                         mgr.logOf(QStringLiteral("e2eaudit")).join(QLatin1String("\n")).toUtf8().constData());
+        }
+        CHECK(hit);
+        const QString zipPath = cfgDir + QStringLiteral("/diag-e2e.zip");
+        QString derr;
+        CHECK(tychat::Diagnostics::exportBundle(zipPath, &mgr, &derr));
+        QFile zf(zipPath);
+        CHECK(zf.open(QIODevice::ReadOnly));
+        const QByteArray zbytes = zf.readAll();
+        CHECK(zbytes.contains("HostNotify"));
+        CHECK(zbytes.contains("Notify"));
+        CHECK(zbytes.contains("e2eaudit"));
+        CHECK(zbytes.contains("manifest.json"));
+        mgr.stop(QStringLiteral("e2eaudit"));
+        waitUntil([&]() { return mgr.stateOf(QStringLiteral("e2eaudit")) == xpr::PluginState::Stopped; }, 3000);
+        QCoreApplication::setOrganizationName(oldOrg);
+        QCoreApplication::setApplicationName(oldApp);
+    }
+
+    std::printf("[e2e-proc] 通过 %d 项，失败 %d 项（真进程 HostCommandInvoke→HostCapabilityCall→HostCapabilityInvoke + 权限审计→诊断包）\n",
                 g_e2e_pass, g_e2e_fail);
     return g_e2e_fail;
 }
