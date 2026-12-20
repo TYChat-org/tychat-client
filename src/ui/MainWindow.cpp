@@ -1653,14 +1653,40 @@ void MainWindow::sendCurrent()
 
 void MainWindow::onChatClicked(const QModelIndex &index)
 {
-    if (!m_chatView || !m_chatModel || !m_plugins || !index.isValid()) return;
+    if (!m_chatView || !m_chatModel || !index.isValid()) return;
     const Message msg = m_chatModel->messageAt(index.row());
-    if (msg.id.isEmpty() || msg.card.isEmpty()) return;
+    if (msg.id.isEmpty()) return;
     const QJsonObject card = msg.card;
     const QJsonArray actions = card.value(QStringLiteral("actions")).toArray();
     const QJsonObject form = card.value(QStringLiteral("form")).toObject();
     const QJsonArray formFields = form.value(QStringLiteral("fields")).toArray();
-    if (actions.isEmpty() && formFields.isEmpty()) return;
+    if (actions.isEmpty() && formFields.isEmpty()) {
+        // 折叠块：点击消息切换展开/收起（优先于链接预览）
+        const QJsonObject fold = msg.decor.value(QStringLiteral("fold")).toObject();
+        if (!fold.isEmpty()) {
+            const int sb = m_chatView->verticalScrollBar() ? m_chatView->verticalScrollBar()->value() : 0;
+            m_chatModel->toggleFold(index.row());
+            m_chatView->doItemsLayout();
+            if (m_chatView->verticalScrollBar()) m_chatView->verticalScrollBar()->setValue(sb);
+            return;
+        }
+        // 链接预览：点开 http/https（其它协议一律忽略）
+        const QJsonObject lp = msg.decor.value(QStringLiteral("linkPreview")).toObject();
+        const QString urlStr = lp.value(QStringLiteral("url")).toString().trimmed();
+        if (!urlStr.isEmpty()) {
+            const QUrl url(urlStr);
+            if (url.isValid() && (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"))) {
+                QDesktopServices::openUrl(url);
+            } else {
+                setStatusText(QStringLiteral("已忽略不支持的链接（仅 http/https）"));
+            }
+        }
+        return;
+    }
+    if (!m_plugins) {
+        setStatusText(QStringLiteral("插件系统未启用（TYCHAT_XPR=0）"));
+        return;
+    }
 
     const QString pluginId = card.value(QStringLiteral("plugin")).toString();
     if (pluginId.isEmpty()) {

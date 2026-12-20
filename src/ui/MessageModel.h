@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QSet>
 #include <QVector>
 
 #include "core/SessionStore.h"
@@ -30,6 +31,7 @@ public:
         FileSizeRole,
         CardRole,   // 只读卡片（QJsonObject，env.body.card）
         DecorRole,  // 渲染装饰（QJsonObject，env.body.decor）
+        FoldExpandedRole, // 折叠块（decor.fold）是否展开（bool）
     };
     Q_ENUM(Role)
 
@@ -52,10 +54,16 @@ public:
     /** 取第 row 条消息的快照（row 越界返回空 Message） */
     Message messageAt(int row) const;
 
+    /** 折叠块（decor.fold）展开状态：按消息 id 记录，默认折叠 */
+    bool isFoldExpanded(int row) const;
+    void setFoldExpanded(int row, bool expanded);
+    void toggleFold(int row);
+
 private:
     QString metaText(const Message &m) const;
 
     QVector<Message> m_msgs;
+    QSet<QString> m_foldExpanded;
 };
 
 } // namespace tychat

@@ -54,7 +54,7 @@ constexpr qreal kCardPad = 6.0;
 constexpr qreal kCardGap = 6.0;
 
 // 卡片/装饰的唯一纯文本呈现（delegate 的布局与绘制共用；上限与 MessageModel 一致）
-QString extraPlainText(const QJsonObject &card, const QJsonObject &decor)
+QString extraPlainText(const QJsonObject &card, const QJsonObject &decor, bool foldExpanded)
 {
     QString out;
     if (!card.isEmpty()) {
@@ -102,9 +102,14 @@ QString extraPlainText(const QJsonObject &card, const QJsonObject &decor)
             const QString title = fold.value(QStringLiteral("title")).toString().trimmed().left(80);
             const QString text = fold.value(QStringLiteral("text")).toString().trimmed().left(4000);
             if (!title.isEmpty() || !text.isEmpty()) {
-                out += QStringLiteral("▸ ") + title + QLatin1Char('\n');
-                for (const QString &line : text.split(QLatin1Char('\n')))
-                    out += QStringLiteral("│ ") + line + QLatin1Char('\n');
+                const QString shownTitle = title.isEmpty() ? QStringLiteral("详情") : title;
+                if (foldExpanded) {
+                    out += QStringLiteral("▾ ") + shownTitle + QStringLiteral("（点击收起）") + QLatin1Char('\n');
+                    for (const QString &line : text.split(QLatin1Char('\n')))
+                        out += QStringLiteral("│ ") + line + QLatin1Char('\n');
+                } else {
+                    out += QStringLiteral("▸ ") + shownTitle + QStringLiteral("（点击展开）") + QLatin1Char('\n');
+                }
             }
         }
         const QJsonObject lp = decor.value(QStringLiteral("linkPreview")).toObject();
@@ -167,7 +172,7 @@ MessageBubbleDelegate::Layout MessageBubbleDelegate::computeLayout(
     // 只读卡片 / 渲染装饰：独立带框文本块（不再拼进 TextRole）
     const QJsonObject card = index.data(MessageModel::CardRole).toJsonObject();
     const QJsonObject decor = index.data(MessageModel::DecorRole).toJsonObject();
-    const QString extraPlain = extraPlainText(card, decor);
+    const QString extraPlain = extraPlainText(card, decor, index.data(MessageModel::FoldExpandedRole).toBool());
     QSizeF extraSize;
     if (!extraPlain.isEmpty()) {
         QTextDocument edoc;
@@ -305,7 +310,7 @@ void MessageBubbleDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
     if (L.hasExtra) {
         const QJsonObject eCard = index.data(MessageModel::CardRole).toJsonObject();
         const QJsonObject eDecor = index.data(MessageModel::DecorRole).toJsonObject();
-        const QString ePlain = extraPlainText(eCard, eDecor);
+        const QString ePlain = extraPlainText(eCard, eDecor, index.data(MessageModel::FoldExpandedRole).toBool());
         QFont eFont = option.font;
         eFont.setPointSizeF(qMax(8.0, option.font.pointSizeF() - 0.5));
         QTextDocument edoc;

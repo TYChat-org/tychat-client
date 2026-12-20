@@ -202,6 +202,38 @@ int runCardTests()
         CHECK(!img.isNull());
     }
 
+    // ---- 折叠块展开状态（点击消息切换；delegate 高度随状态变化）----
+    {
+        tychat::Message fm;
+        fm.id = QStringLiteral("m-fold-1");
+        fm.text = QStringLiteral("带折叠的消息");
+        QJsonObject fold;
+        fold.insert(QStringLiteral("title"), QStringLiteral("展开详情"));
+        fold.insert(QStringLiteral("text"), QStringLiteral("隐藏的细节\n第二行"));
+        fm.decor = QJsonObject{{QStringLiteral("fold"), fold}};
+        tychat::MessageModel mm;
+        mm.setMessages({fm});
+        CHECK(mm.isFoldExpanded(0) == false);
+        CHECK(mm.data(mm.index(0, 0), tychat::MessageModel::FoldExpandedRole).toBool() == false);
+        tychat::MessageBubbleDelegate del;
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 600, 400);
+        opt.font = QFont();
+        const int hFold = del.sizeHint(opt, mm.index(0, 0)).height();
+        mm.toggleFold(0);
+        CHECK(mm.isFoldExpanded(0) == true);
+        CHECK(mm.data(mm.index(0, 0), tychat::MessageModel::FoldExpandedRole).toBool() == true);
+        const int hExpand = del.sizeHint(opt, mm.index(0, 0)).height();
+        CHECK(hExpand > hFold); // 展开态比折叠态更高（多了折叠正文）
+        mm.toggleFold(0);
+        CHECK(mm.isFoldExpanded(0) == false);
+        CHECK(del.sizeHint(opt, mm.index(0, 0)).height() == hFold);
+        // 重置模型清空展开状态
+        mm.toggleFold(0);
+        mm.setMessages({fm});
+        CHECK(mm.isFoldExpanded(0) == false);
+    }
+
     std::printf("[card] 通过 %d 项，失败 %d 项（只读卡片 body.card → Message.card → MessageModel 文本卡片块）\n", g_pass, g_fail);
     return g_fail;
 }

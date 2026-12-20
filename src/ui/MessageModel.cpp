@@ -32,6 +32,7 @@ void MessageModel::setMessages(const QVector<Message> &msgs)
 {
     beginResetModel();
     m_msgs = msgs;
+    m_foldExpanded.clear();
     endResetModel();
 }
 
@@ -58,6 +59,7 @@ void MessageModel::clear()
 {
     beginResetModel();
     m_msgs.clear();
+    m_foldExpanded.clear();
     endResetModel();
 }
 
@@ -100,6 +102,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
         return m.card;
     case DecorRole:
         return m.decor;
+    case FoldExpandedRole:
+        return m_foldExpanded.contains(m.id);
     case IdRole:
         return m.id;
     case SenderRole:
@@ -132,5 +136,30 @@ Message MessageModel::messageAt(int row) const
 {
     if (row < 0 || row >= m_msgs.size()) return Message();
     return m_msgs.at(row);
+}
+} // namespace tychat
+
+namespace tychat {
+bool MessageModel::isFoldExpanded(int row) const
+{
+    if (row < 0 || row >= m_msgs.size()) return false;
+    return m_foldExpanded.contains(m_msgs.at(row).id);
+}
+
+void MessageModel::setFoldExpanded(int row, bool expanded)
+{
+    if (row < 0 || row >= m_msgs.size()) return;
+    const QString id = m_msgs.at(row).id;
+    if (id.isEmpty()) return;
+    if (expanded) m_foldExpanded.insert(id);
+    else m_foldExpanded.remove(id);
+    const QModelIndex idx = index(row, 0);
+    emit dataChanged(idx, idx);
+}
+
+void MessageModel::toggleFold(int row)
+{
+    if (row < 0 || row >= m_msgs.size()) return;
+    setFoldExpanded(row, !isFoldExpanded(row));
 }
 } // namespace tychat

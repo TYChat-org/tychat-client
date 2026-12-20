@@ -831,3 +831,14 @@ maxLinesPerPlugin=2000
   点击发 `invokeUiAction(pluginId, "ChatComposerToolbar", item.action, {conversationId: m_currentConv})`，返回 `{insertText}` 则插入输入框并聚焦，失败提示状态栏。
 - 服务菜单/独立顶级菜单只消费 `slot == MenuServices`（空 slot 视为 MenuServices）的项，工具栏项不再混进服务菜单。
 - 测试：`test_plugin.cpp::testComposerToolbarSlot`（投影含 slot；`slotItems("ChatComposerToolbar")` 与 `slotItems("MenuServices")` 各自返回正确项）。
+
+## 折叠块点击展开 / 链接预览点击（2026-12-21）
+
+- `MessageModel`：新增 `FoldExpandedRole`（bool）与 `isFoldExpanded(row)` / `setFoldExpanded(row, bool)` / `toggleFold(row)`——
+  按消息 id 记忆展开状态（默认折叠；`setMessages`/`clear` 重置）；
+- `MessageBubbleDelegate::extraPlainText(card, decor, foldExpanded)`：折叠态 `▸ 标题（点击展开）`，展开态 `▾ 标题（点击收起）` + `│ 行`；
+  布局与绘制都按 `index.data(FoldExpandedRole)` 取状态，因此 `sizeHint` 随展开/收起变化；
+- `MainWindow::onChatClicked`：点击带 `decor.fold` 的消息 → `toggleFold` + `doItemsLayout()`（保持滚动位置）；否则若 `decor.linkPreview.url`
+  为合法 `http`/`https` → `QDesktopServices::openUrl`（其它协议只提示「已忽略不支持的链接（仅 http/https）」）；
+  优先级：卡片 `actions`/`form` 交互 > 折叠切换 > 链接预览（`onChatClicked` 开头不再要求 `m_plugins`，无插件时折叠/链接仍可用；卡片交互在 `m_plugins` 为空时提示「插件系统未启用（TYCHAT_XPR=0）」）。
+- 测试：`tests/test_card.cpp`（折叠默认关闭 / 展开后 `sizeHint` 更高 / 再收起恢复 / `setMessages` 重置状态）。
