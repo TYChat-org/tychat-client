@@ -842,3 +842,10 @@ maxLinesPerPlugin=2000
   为合法 `http`/`https` → `QDesktopServices::openUrl`（其它协议只提示「已忽略不支持的链接（仅 http/https）」）；
   优先级：卡片 `actions`/`form` 交互 > 折叠切换 > 链接预览（`onChatClicked` 开头不再要求 `m_plugins`，无插件时折叠/链接仍可用；卡片交互在 `m_plugins` 为空时提示「插件系统未启用（TYCHAT_XPR=0）」）。
 - 测试：`tests/test_card.cpp`（折叠默认关闭 / 展开后 `sizeHint` 更高 / 再收起恢复 / `setMessages` 重置状态）。
+
+## 卡片动作已处理状态（2026-12-21 补）
+
+- `MessageModel`：新增 `CardDoneRole`（QStringList）、`cardDoneActions(row)`、`markCardActionDone(row, actionId)`（幂等、越界忽略；`setMessages`/`clear` 清空）——按消息 id 在内存中记录已完成的卡片动作（本地状态，不持久化、不跨端）。
+- `MainWindow::onChatClicked`：构造交互对话框前按 `doneActions` 过滤——已完成动作不出现、已提交表单（`form.submitAction`）不再出现提交按钮；若无可操作项，继续走折叠/链接点击逻辑。
+- 按钮成功回调（`invokeCardAction` 返回 ok）里 `markCardActionDone(row, actionId)` → `dataChanged`；`MessageBubbleDelegate::extraPlainText` 按 `CardDoneRole` 回填 `[✓ label]`、表单 `（✓ 已提交）`；失败不标记。
+- 测试：`tests/test_card.cpp`（空初始 / 标记后 `cardDoneActions` 与 `CardDoneRole` 含该动作 / 幂等不重复 / 越界忽略 / `setMessages` 清空 / delegate sizeHint 正常）。

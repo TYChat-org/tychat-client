@@ -234,6 +234,45 @@ int runCardTests()
         CHECK(mm.isFoldExpanded(0) == false);
     }
 
+    // ---- 卡片动作已处理状态（本地回填）----
+    {
+        tychat::Message am;
+        am.id = QStringLiteral("m-act-done-1");
+        am.text = QStringLiteral("审批");
+        QJsonObject card;
+        card.insert(QStringLiteral("title"), QStringLiteral("审批"));
+        card.insert(QStringLiteral("plugin"), QStringLiteral("myapi"));
+        QJsonArray acts;
+        acts.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("approve")}, {QStringLiteral("label"), QStringLiteral("批准")}});
+        acts.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("reject")}, {QStringLiteral("label"), QStringLiteral("拒绝")}});
+        card.insert(QStringLiteral("actions"), acts);
+        QJsonObject form;
+        form.insert(QStringLiteral("submitAction"), QStringLiteral("submit"));
+        form.insert(QStringLiteral("fields"), QJsonArray{ QJsonObject{{QStringLiteral("name"), QStringLiteral("reason")}, {QStringLiteral("label"), QStringLiteral("原因")}, {QStringLiteral("type"), QStringLiteral("text")}} });
+        card.insert(QStringLiteral("form"), form);
+        am.card = card;
+        tychat::MessageModel mm;
+        mm.setMessages({am});
+        CHECK(mm.cardDoneActions(0).isEmpty());
+        CHECK(mm.data(mm.index(0, 0), tychat::MessageModel::CardDoneRole).toStringList().isEmpty());
+        mm.markCardActionDone(0, QStringLiteral("approve"));
+        CHECK(mm.cardDoneActions(0).contains(QStringLiteral("approve")));
+        CHECK(mm.data(mm.index(0, 0), tychat::MessageModel::CardDoneRole).toStringList().contains(QStringLiteral("approve")));
+        mm.markCardActionDone(0, QStringLiteral("approve")); // 幂等
+        CHECK(mm.cardDoneActions(0).count(QStringLiteral("approve")) == 1);
+        mm.markCardActionDone(0, QStringLiteral("submit"));
+        CHECK(mm.cardDoneActions(0).contains(QStringLiteral("submit")));
+        tychat::MessageBubbleDelegate del;
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 600, 400);
+        opt.font = QFont();
+        CHECK(del.sizeHint(opt, mm.index(0, 0)).height() > 0);
+        mm.markCardActionDone(99, QStringLiteral("x")); // 越界忽略
+        CHECK(mm.cardDoneActions(99).isEmpty());
+        mm.setMessages({am}); // 重置模型清空本地状态
+        CHECK(mm.cardDoneActions(0).isEmpty());
+    }
+
     std::printf("[card] 通过 %d 项，失败 %d 项（只读卡片 body.card → Message.card → MessageModel 文本卡片块）\n", g_pass, g_fail);
     return g_fail;
 }

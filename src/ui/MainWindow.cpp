@@ -1654,13 +1654,24 @@ void MainWindow::sendCurrent()
 void MainWindow::onChatClicked(const QModelIndex &index)
 {
     if (!m_chatView || !m_chatModel || !index.isValid()) return;
-    const Message msg = m_chatModel->messageAt(index.row());
+    const int row = index.row();
+    const Message msg = m_chatModel->messageAt(row);
     if (msg.id.isEmpty()) return;
     const QJsonObject card = msg.card;
     const QJsonArray actions = card.value(QStringLiteral("actions")).toArray();
     const QJsonObject form = card.value(QStringLiteral("form")).toObject();
     const QJsonArray formFields = form.value(QStringLiteral("fields")).toArray();
-    if (actions.isEmpty() && formFields.isEmpty()) {
+    // 卡片动作已处理状态（本地）：已完成的动作/已提交的表单不再出现在交互对话框与点击流中
+    const QStringList doneActions = m_chatModel->cardDoneActions(row);
+    const QString submitAction = form.value(QStringLiteral("submitAction")).toString(QStringLiteral("submit"));
+    QJsonArray pendingActions;
+    for (const QJsonValue &av : actions) {
+        const QJsonObject ao = av.toObject();
+        const QString aid = ao.value(QStringLiteral("id")).toString().trimmed();
+        if (!aid.isEmpty() && !doneActions.contains(aid)) pendingActions.append(av);
+    }
+    const bool formPending = !formFields.isEmpty() && !doneActions.contains(submitAction);
+    if (pendingActions.isEmpty() && !formPending) {
         // 折叠块：点击消息切换展开/收起（优先于链接预览）
         const QJsonObject fold = msg.decor.value(QStringLiteral("fold")).toObject();
         if (!fold.isEmpty()) {
@@ -1780,7 +1791,7 @@ void MainWindow::onChatClicked(const QModelIndex &index)
         auto *b = new QPushButton(label.isEmpty() ? actionId : label, dlg);
         QPointer<QDialog> guard(dlg);
         connect(b, &QPushButton::clicked, this,
-                [this, guard, pluginId, actionId, msg, collect, validate]() {
+                [this, guard, pluginId, actionId, msg, collect, validate, row]() {
             if (!validate()) {
                 setStatusText(QStringLiteral("请填写必填的表单字段"));
                 return;
@@ -1788,11 +1799,12 @@ void MainWindow::onChatClicked(const QModelIndex &index)
             if (!m_plugins) return;
             const QJsonObject values = collect();
             m_plugins->invokeCardAction(pluginId, actionId, msg.id, m_currentConv, values,
-                                        [this, guard](bool ok, const QJsonObject &res) {
+                                        [this, guard, row, actionId](bool ok, const QJsonObject &res) {
                 if (!ok) {
                     setStatusText(QStringLiteral("卡片动作失败：插件未运行或未响应"));
                     return;
                 }
+                if (m_chatModel) m_chatModel->markCardActionDone(row, actionId);
                 const QString text = res.value(QStringLiteral("text")).toString();
                 if (!text.isEmpty()) sendTextNow(text);
                 if (guard) guard->accept();
@@ -1800,15 +1812,14 @@ void MainWindow::onChatClicked(const QModelIndex &index)
         });
         btnRow->addWidget(b);
     };
-    for (const QJsonValue &av : actions) {
+    for (const QJsonValue &av : pendingActions) {
         const QJsonObject ao = av.toObject();
         const QString aid = ao.value(QStringLiteral("id")).toString().trimmed();
         if (aid.isEmpty()) continue;
         makeBtn(ao.value(QStringLiteral("label")).toString(), aid);
     }
-    if (!fields.isEmpty()) {
-        makeBtn(form.value(QStringLiteral("submitLabel")).toString(QStringLiteral("提交")),
-                form.value(QStringLiteral("submitAction")).toString(QStringLiteral("submit")));
+    if (formPending) {
+        makeBtn(form.value(QStringLiteral("submitLabel")).toString(QStringLiteral("提交")), submitAction);
     }
     root->addLayout(btnRow);
     dlg->show();

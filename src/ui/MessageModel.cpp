@@ -33,6 +33,7 @@ void MessageModel::setMessages(const QVector<Message> &msgs)
     beginResetModel();
     m_msgs = msgs;
     m_foldExpanded.clear();
+    m_cardDone.clear();
     endResetModel();
 }
 
@@ -60,6 +61,7 @@ void MessageModel::clear()
     beginResetModel();
     m_msgs.clear();
     m_foldExpanded.clear();
+    m_cardDone.clear();
     endResetModel();
 }
 
@@ -104,6 +106,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
         return m.decor;
     case FoldExpandedRole:
         return m_foldExpanded.contains(m.id);
+    case CardDoneRole:
+        return m_cardDone.value(m.id);
     case IdRole:
         return m.id;
     case SenderRole:
@@ -161,5 +165,23 @@ void MessageModel::toggleFold(int row)
 {
     if (row < 0 || row >= m_msgs.size()) return;
     setFoldExpanded(row, !isFoldExpanded(row));
+}
+
+QStringList MessageModel::cardDoneActions(int row) const
+{
+    if (row < 0 || row >= m_msgs.size()) return QStringList();
+    return m_cardDone.value(m_msgs.at(row).id);
+}
+
+void MessageModel::markCardActionDone(int row, const QString &actionId)
+{
+    if (row < 0 || row >= m_msgs.size() || actionId.isEmpty()) return;
+    const QString id = m_msgs.at(row).id;
+    if (id.isEmpty()) return;
+    QStringList &done = m_cardDone[id];
+    if (done.contains(actionId)) return;
+    done.append(actionId);
+    const QModelIndex idx = index(row, 0);
+    emit dataChanged(idx, idx);
 }
 } // namespace tychat

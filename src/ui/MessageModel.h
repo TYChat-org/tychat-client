@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QSet>
+#include <QStringList>
 #include <QVector>
 
 #include "core/SessionStore.h"
@@ -32,6 +34,7 @@ public:
         CardRole,   // 只读卡片（QJsonObject，env.body.card）
         DecorRole,  // 渲染装饰（QJsonObject，env.body.decor）
         FoldExpandedRole, // 折叠块（decor.fold）是否展开（bool）
+        CardDoneRole,     // 该消息已完成的卡片动作 id 列表（QStringList，本地状态）
     };
     Q_ENUM(Role)
 
@@ -59,11 +62,16 @@ public:
     void setFoldExpanded(int row, bool expanded);
     void toggleFold(int row);
 
+    /** 卡片动作已处理状态（本地）：cardDoneActions 返回已完成 action id；markCardActionDone 幂等标记 */
+    QStringList cardDoneActions(int row) const;
+    void markCardActionDone(int row, const QString &actionId);
+
 private:
     QString metaText(const Message &m) const;
 
     QVector<Message> m_msgs;
     QSet<QString> m_foldExpanded;
+    QHash<QString, QStringList> m_cardDone; // messageId -> 已完成的卡片动作 id（本地）
 };
 
 } // namespace tychat
