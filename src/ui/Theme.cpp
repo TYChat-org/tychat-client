@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QGuiApplication>
+#include <QSettings>
 #include <QStyleHints>
 #include <QWidget>
 
@@ -69,12 +70,17 @@ Theme &Theme::instance()
 
 Theme::Theme()
 {
+    {
+        QSettings s;
+        const QString saved = s.value(QStringLiteral("ui/themeKey"), QStringLiteral("default")).toString();
+        if (!saved.isEmpty()) m_selected = saved;
+    }
     rebuild();
 
     if (QGuiApplication::styleHints()) {
         QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
                          [this](Qt::ColorScheme) {
-                             if (m_forced) return;
+                             if (m_forced || m_selected != QLatin1String("default")) return;
                              rebuild();
                              emit changed();
                          });
@@ -87,6 +93,19 @@ void Theme::rebuild()
         m_colors = m_dark ? darkColors() : lightColors();
         return;
     }
+    if (m_selected != QLatin1String("default")) {
+        for (const ThemeEntry &e : m_pluginThemes) {
+            if (e.key != m_selected) continue;
+            m_dark = e.baseDark;
+            m_colors = m_dark ? darkColors() : lightColors();
+            for (auto it = e.colors.constBegin(); it != e.colors.constEnd(); ++it) {
+                const QColor c(it.value());
+                if (c.isValid()) applyOverride(m_colors, it.key(), c);
+            }
+            return;
+        }
+        // 选中的插件主题不在列表（未扫描/被移除/插件停用）：回退默认跟随系统
+    }
 
     Qt::ColorScheme scheme = Qt::ColorScheme::Light;
     if (QGuiApplication::styleHints()) {
@@ -95,6 +114,50 @@ void Theme::rebuild()
 
     m_dark = (scheme == Qt::ColorScheme::Dark);
     m_colors = m_dark ? darkColors() : lightColors();
+}
+
+void Theme::setPluginThemes(const QList<ThemeEntry> &themes)
+{
+    m_pluginThemes = themes;
+    rebuild();
+    emit changed();
+}
+
+void Theme::setSelectedTheme(const QString &key)
+{
+    const QString k = key.isEmpty() ? QStringLiteral("default") : key;
+    if (m_selected == k && !m_forced) return;
+    m_selected = k;
+    m_forced = false; // 用户明确选择主题后，主题优先于测试用的强制深浅色
+    {
+        QSettings s;
+        s.setValue(QStringLiteral("ui/themeKey"), m_selected);
+    }
+    rebuild();
+    emit changed();
+}
+
+void Theme::applyOverride(ThemeColors &c, const QString &field, const QColor &color)
+{
+    if (field == QLatin1String("windowBg")) c.windowBg = color;
+    else if (field == QLatin1String("panelBg")) c.panelBg = color;
+    else if (field == QLatin1String("inputBg")) c.inputBg = color;
+    else if (field == QLatin1String("text")) c.text = color;
+    else if (field == QLatin1String("textDim")) c.textDim = color;
+    else if (field == QLatin1String("border")) c.border = color;
+    else if (field == QLatin1String("accent")) c.accent = color;
+    else if (field == QLatin1String("selectionBg")) c.selectionBg = color;
+    else if (field == QLatin1String("selectionText")) c.selectionText = color;
+    else if (field == QLatin1String("buttonBg")) c.buttonBg = color;
+    else if (field == QLatin1String("buttonHover")) c.buttonHover = color;
+    else if (field == QLatin1String("bubbleMine")) c.bubbleMine = color;
+    else if (field == QLatin1String("bubbleMineText")) c.bubbleMineText = color;
+    else if (field == QLatin1String("bubbleOther")) c.bubbleOther = color;
+    else if (field == QLatin1String("bubbleOtherText")) c.bubbleOtherText = color;
+    else if (field == QLatin1String("danger")) c.danger = color;
+    else if (field == QLatin1String("online")) c.online = color;
+    else if (field == QLatin1String("offline")) c.offline = color;
+    else if (field == QLatin1String("avatarText")) c.avatarText = color;
 }
 
 void Theme::setForcedDark(bool dark)

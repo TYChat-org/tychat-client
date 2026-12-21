@@ -875,3 +875,15 @@ maxLinesPerPlugin=2000
 - `client/tools/backend.cpp` 的 RPC 模式：握手后发 `HostLog` 上报「服务端已启动：端口 X，邀请码 Y」；
   `HostWelcome` 记录握手成功；`HostEvent(AppReady)` → `HostNotify`「TYChat 服务端已就绪：端口 X · 邀请码 Y」；仍响应 `HostPing {}`、`HostPipelineInvoke pass`、未知方法 `-32601`、`HostShutdown` 退出。
 - 验证：Python 以 `XPR_STDIO=rpc` 驱动重新构建的 `TYChat-backend.exe`（`dist/TYChat-Hub-Plugin`，临时配置 port 18418 / invite E2EINV 起内置 Hub）：PluginHello、HostLog（含 18418）、HostNotify（标题含「服务端」、正文含 18418/E2EINV）、HostPing、未知 `-32601`、HostShutdown 退出码 0 —— 8/8 通过（`dist` 为 gitignore 产物，测试后清理 `settings/`）。
+
+## 主题贡献（contributes.themes，2026-12-21）
+
+- `Manifest`：`ThemeContribution {id, name, base, colors: QHash<字段名, "#rrggbb">}`；`parseThemes()` 只认 19 个 `ThemeColors` 字段、
+  校验 `#rrggbb`、非法/空 colors/重名/非法 id 跳过、每插件最多 8 个；`PluginInfo::themes` 投影（`projectToLegacy`）。
+- `Theme`（`ui/Theme.*`）：新增 `ThemeEntry {key, label, baseDark, colors}`、`setPluginThemes(list)`、`pluginThemes()`、`setSelectedTheme(key)`、`selectedTheme()`；
+  `rebuild()` 在 `m_forced` 之后检查选中插件主题：`baseDark` 选内置深/浅色板再逐字段覆盖；选中的 key 不在列表 → 回退默认跟随系统；
+  `setSelectedTheme` 持久化 `QSettings ui/themeKey`（构造时读回）。
+- `MainWindow`：菜单栏新增「主题」菜单（`setupThemeMenu`/`refreshThemeMenu`；`refreshPluginMenu` 末尾同步）——「默认（跟随系统）」+ 每个插件的主题
+  （`name（插件名）`）；点击 → `Theme::setSelectedTheme` → `Theme::changed` 重绘 + 发布 `ThemeChanged`（payload 增加 `theme` 字段，`mode` 保留）；
+  主题为纯配色数据，扫描到合法清单即列出（不要求激活/信任）。
+- 测试：`tests/test_plugin.cpp::testThemes`（解析过滤/字段白名单/颜色校验/重名）；`tests/test_theme.cpp`（选择浅/深基底主题、覆盖字段生效、未覆盖字段保持内置色、选中主题被移除回退、非法 key 不崩、恢复默认）。

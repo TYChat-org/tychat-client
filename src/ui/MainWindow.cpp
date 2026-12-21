@@ -424,6 +424,7 @@ MainWindow::MainWindow(QWidget *parent)
     setupTray();
     setupConnectionMenu();
     setupPluginMenu();
+    setupThemeMenu();
     setupPluginPanels();
 
     // 插件状态由内核驱动：状态栏不猜测，只显示事实
@@ -484,6 +485,7 @@ MainWindow::MainWindow(QWidget *parent)
             payload.insert(QStringLiteral("mode"), Theme::instance().isDark()
                                ? QStringLiteral("dark")
                                : QStringLiteral("light"));
+            payload.insert(QStringLiteral("theme"), Theme::instance().selectedTheme());
             m_plugins->publish(QStringLiteral("ThemeChanged"), payload);
         }
     });
@@ -763,6 +765,53 @@ void MainWindow::setupConnectionMenu()
     m_connectMenu->addAction(QStringLiteral("退出"), this, [] { QCoreApplication::quit(); });
 }
 
+void MainWindow::setupThemeMenu()
+{
+    QMenuBar *bar = menuBar();
+    if (!bar) return;
+    m_themeMenu = bar->addMenu(QStringLiteral("主题"));
+    refreshThemeMenu();
+}
+
+void MainWindow::refreshThemeMenu()
+{
+    if (!m_themeMenu || !m_plugins) return;
+    QList<ThemeEntry> entries;
+    for (const PluginInfo &p : m_plugins->plugins()) {
+        for (const xpr::ThemeContribution &t : p.themes) {
+            ThemeEntry e;
+            e.key = QStringLiteral("plugin:%1:%2").arg(p.id, t.id);
+            e.label = QStringLiteral("%1（%2）").arg(t.name.isEmpty() ? t.id : t.name, p.name);
+            e.baseDark = (t.base != QLatin1String("light"));
+            e.colors = t.colors;
+            entries.append(e);
+        }
+    }
+    Theme &theme = Theme::instance();
+    theme.setPluginThemes(entries);
+
+    m_themeMenu->clear();
+    const QString cur = theme.selectedTheme();
+    QAction *def = m_themeMenu->addAction(QStringLiteral("默认（跟随系统）"));
+    def->setCheckable(true);
+    def->setChecked(cur.isEmpty() || cur == QLatin1String("default"));
+    connect(def, &QAction::triggered, this, [this] {
+        Theme::instance().setSelectedTheme(QStringLiteral("default"));
+        refreshThemeMenu();
+    });
+    if (!entries.isEmpty()) m_themeMenu->addSeparator();
+    for (const ThemeEntry &e : entries) {
+        QAction *a = m_themeMenu->addAction(e.label);
+        a->setCheckable(true);
+        a->setChecked(cur == e.key);
+        const QString key = e.key;
+        connect(a, &QAction::triggered, this, [this, key] {
+            Theme::instance().setSelectedTheme(key);
+            refreshThemeMenu();
+        });
+    }
+}
+
 void MainWindow::setupPluginMenu()
 {
     QMenuBar *bar = menuBar();
@@ -903,6 +952,7 @@ void MainWindow::refreshPluginMenu()
     });
 
     refreshComposerToolbar();
+    refreshThemeMenu();
 }
 
 void MainWindow::refreshComposerToolbar()

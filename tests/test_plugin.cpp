@@ -1006,6 +1006,45 @@ static void testComposerToolbarSlot()
     CHECK(serviceItems.first().second.slot == QStringLiteral("MenuServices"));
 }
 
+static void testThemes()
+{
+    const QString root = makeRoot(QStringLiteral("themes"));
+    QJsonObject c1;
+    c1.insert("id", "night");
+    c1.insert("name", "夜空");
+    c1.insert("base", "light");
+    c1.insert("colors", QJsonObject{{"windowBg", "#112233"}, {"accent", "#445566"},
+                                    {"unknownField", "#000000"}, {"border", "not-a-color"}});
+    QJsonObject c2; c2.insert("id", "Bad Id"); c2.insert("colors", QJsonObject{{"text", "#ffffff"}});
+    QJsonObject c3; c3.insert("id", "empty"); c3.insert("colors", QJsonObject{{"bogus", "#ffffff"}});
+    QJsonObject c4; c4.insert("id", "night"); c4.insert("colors", QJsonObject{{"text", "#000000"}}); // 重名
+    QJsonObject contributes; contributes.insert("themes", QJsonArray{ c1, c2, c3, c4 });
+    QJsonObject m = baseManifest(QStringLiteral("themep"));
+    m.insert("contributes", contributes);
+    writePlugin(root, QStringLiteral("themep"), m);
+
+    xpr::Kernel k;
+    xpr::MemoryTrustStore store;
+    k.setTrustStore(&store);
+    CHECK_EQ(k.scan(root), 1);
+    const xpr::Manifest *mp = nullptr;
+    for (const xpr::Manifest &mm : k.manifests()) {
+        if (mm.id == QStringLiteral("themep")) { mp = &mm; break; }
+    }
+    CHECK(mp != nullptr);
+    if (!mp) return;
+    const auto &themes = mp->themes;
+    CHECK(themes.size() == 1);
+    CHECK(themes.at(0).id == QStringLiteral("night"));
+    CHECK(themes.at(0).name == QStringLiteral("夜空"));
+    CHECK(themes.at(0).base == QStringLiteral("light"));
+    CHECK(themes.at(0).colors.size() == 2);
+    CHECK(themes.at(0).colors.value(QStringLiteral("windowBg")) == QStringLiteral("#112233"));
+    CHECK(themes.at(0).colors.value(QStringLiteral("accent")) == QStringLiteral("#445566"));
+    CHECK(!themes.at(0).colors.contains(QStringLiteral("unknownField")));
+    CHECK(!themes.at(0).colors.contains(QStringLiteral("border")));
+}
+
 int runPluginTests()
 {
     testEmptyDir();
@@ -1036,6 +1075,7 @@ int runPluginTests()
     testCommands();
     testMessageActions();
     testComposerToolbarSlot();
+    testThemes();
     testCapabilityProviders();
     testDevDirs();
     testExpandPathVariables();

@@ -92,6 +92,7 @@ struct PluginInfo
 
     /** 清单的配置 schema（contributes.configuration）；空 = 无自动设置页 */
     QList<xpr::ConfigField> configFields;
+    QList<xpr::ThemeContribution> themes; // contributes.themes（纯配色数据）
 
     QList<PluginMenuItem> menuItems;
     PluginPanel panel;

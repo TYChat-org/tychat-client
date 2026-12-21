@@ -128,6 +128,65 @@ QList<MessageActionContribution> parseMessageActions(const QJsonArray &arr)
     return out;
 }
 
+/** 解析 v2 的 contributes.themes[]：id 同命令规则；colors 只认 19 个主题字段且必须是 #rrggbb；空 colors/非法跳过；每插件最多 8 个 */
+QList<ThemeContribution> parseThemes(const QJsonArray &arr)
+{
+    QList<ThemeContribution> out;
+    QSet<QString> seen;
+    static const QSet<QString> fields = {
+        QStringLiteral("windowBg"), QStringLiteral("panelBg"), QStringLiteral("inputBg"),
+        QStringLiteral("text"), QStringLiteral("textDim"), QStringLiteral("border"),
+        QStringLiteral("accent"), QStringLiteral("selectionBg"), QStringLiteral("selectionText"),
+        QStringLiteral("buttonBg"), QStringLiteral("buttonHover"),
+        QStringLiteral("bubbleMine"), QStringLiteral("bubbleMineText"),
+        QStringLiteral("bubbleOther"), QStringLiteral("bubbleOtherText"),
+        QStringLiteral("danger"), QStringLiteral("online"), QStringLiteral("offline"),
+        QStringLiteral("avatarText"),
+    };
+    const auto isHex = [](const QString &s) {
+        if (s.size() != 7 || s.at(0) != QLatin1Char('#')) return false;
+        for (int i = 1; i < 7; ++i) {
+            const QChar ch = s.at(i);
+            const bool ok = (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+                            || (ch >= QLatin1Char('a') && ch <= QLatin1Char('f'))
+                            || (ch >= QLatin1Char('A') && ch <= QLatin1Char('F'));
+            if (!ok) return false;
+        }
+        return true;
+    };
+    for (const QJsonValue &tv : arr) {
+        if (out.size() >= 8) break;
+        if (!tv.isObject()) continue;
+        const QJsonObject to = tv.toObject();
+        ThemeContribution t;
+        t.id = trimmedString(to, QStringLiteral("id")).toLower();
+        bool ok = t.id.size() >= 1 && t.id.size() <= 32
+                  && t.id.at(0) >= QLatin1Char('a') && t.id.at(0) <= QLatin1Char('z');
+        for (int i = 1; ok && i < t.id.size(); ++i) {
+            const QChar ch = t.id.at(i);
+            const bool good = (ch >= QLatin1Char('a') && ch <= QLatin1Char('z'))
+                              || (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+                              || ch == QLatin1Char('_') || ch == QLatin1Char('-');
+            if (!good) ok = false;
+        }
+        if (!ok || seen.contains(t.id)) continue;
+        t.name = to.value(QStringLiteral("name")).toString().trimmed().left(40);
+        if (t.name.isEmpty()) t.name = t.id;
+        const QString base = trimmedString(to, QStringLiteral("base")).toLower();
+        t.base = (base == QLatin1String("light")) ? QStringLiteral("light") : QStringLiteral("dark");
+        const QJsonObject colors = to.value(QStringLiteral("colors")).toObject();
+        for (auto it = colors.constBegin(); it != colors.constEnd(); ++it) {
+            if (!fields.contains(it.key())) continue;
+            const QString v = it.value().toString().trimmed();
+            if (isHex(v)) t.colors.insert(it.key(), v.toLower());
+        }
+        if (t.colors.isEmpty()) continue;
+        seen.insert(t.id);
+        out.append(t);
+    }
+    return out;
+}
+
 /** 解析 v2 的 contributes.menus[]，也接受 v1 的 ui.menu[] 同构数组。 */
 void parseMenus(const QJsonArray &arr, const QString &pluginId, QList<MenuContribution> *out)
 {
@@ -282,6 +341,7 @@ Manifest parseManifestJson(const QJsonObject &o, const QString &pluginDir)
         m.configFields = parseConfigFields(contributes.value(QStringLiteral("configuration")).toObject());
         m.commands = parseCommands(contributes.value(QStringLiteral("commands")).toArray());
         m.messageActions = parseMessageActions(contributes.value(QStringLiteral("messageActions")).toArray());
+        m.themes = parseThemes(contributes.value(QStringLiteral("themes")).toArray());
 
         for (const QJsonValue &pv : contributes.value(QStringLiteral("panels")).toArray()) {
             if (pv.isObject()) parsePanel(pv.toObject(), m.id, &m.panels);

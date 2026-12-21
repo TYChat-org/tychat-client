@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QColor>
+#include <QHash>
+#include <QList>
 #include <QObject>
 #include <QString>
 
@@ -36,11 +38,18 @@ struct ThemeColors
     QColor avatarText;
 };
 
+/** 插件贡献的主题（contributes.themes）：baseDark 决定深/浅基底，colors 为字段名 → "#rrggbb" 覆盖 */
+struct ThemeEntry
+{
+    QString key;   // "plugin:<pluginId>:<themeId>"
+    QString label; // 菜单显示文字
+    bool baseDark = true;
+    QHash<QString, QString> colors;
+};
+
 /**
- * 主题管理：跟随系统深浅色，变化时广播 changed()。
- *
- * Qt 6.5+ 提供 QStyleHints::colorScheme()，Windows 11/10 的
- * 「应用模式」切换会触发 colorSchemeChanged。
+ * 主题管理：默认跟随系统深浅色；支持插件贡献主题（contributes.themes）与手动选择（持久化 ui/themeKey）。
+ * 变化时广播 changed()。
  */
 class Theme : public QObject
 {
@@ -60,7 +69,15 @@ public:
     /** 把样式应用到某个窗口（不发信号、不递归） */
     void applyTo(QWidget *window) const;
 
-    /** 测试专用：强制指定深浅色，传 nullopt 恢复跟随系统 */
+    /** 插件主题列表（扫描/状态变化时由主程序同步；当前选中的主题被移除则回退默认） */
+    void setPluginThemes(const QList<ThemeEntry> &themes);
+    QList<ThemeEntry> pluginThemes() const { return m_pluginThemes; }
+
+    /** 选择主题：空/"default" = 跟随系统；"plugin:<pluginId>:<themeId>" = 插件主题（持久化 ui/themeKey） */
+    void setSelectedTheme(const QString &key);
+    QString selectedTheme() const { return m_selected; }
+
+    /** 测试专用：强制指定深浅色，传 false/true 切换；clearForced 恢复跟随系统 */
     void setForcedDark(bool dark);
     void clearForced();
 
@@ -72,10 +89,13 @@ private:
     void rebuild();
     static ThemeColors lightColors();
     static ThemeColors darkColors();
+    static void applyOverride(ThemeColors &c, const QString &field, const QColor &color);
 
     bool m_dark = false;
     bool m_forced = false;
     ThemeColors m_colors;
+    QList<ThemeEntry> m_pluginThemes;
+    QString m_selected = QStringLiteral("default");
 };
 
 } // namespace tychat

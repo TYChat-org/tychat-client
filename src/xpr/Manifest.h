@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QJsonValue>
 
 #include <QJsonObject>
@@ -76,6 +77,15 @@ struct MessageActionContribution
     QString id;          // [a-z][a-z0-9_-]{0,31}
     QString title;       // 菜单显示文字（≤60；缺省 id）
     QString permission;  // 可选：调用需要的权限
+};
+
+/** 插件声明的主题（contributes.themes[]）：base 决定深/浅基底，colors 为字段名 → "#rrggbb" 覆盖 */
+struct ThemeContribution
+{
+    QString id;                         // [a-z][a-z0-9_-]{0,31}
+    QString name;                       // ≤40，缺省 id
+    QString base = QStringLiteral("dark"); // light / dark
+    QHash<QString, QString> colors;     // 仅 ThemeColors 已知字段；已校验 #rrggbb
 };
 
 /** 可用消息动作的投影（Kernel::messageActions()）：id 全局唯一（先扫描到者生效） */
@@ -195,6 +205,7 @@ struct Manifest
     /** 斜杠命令声明（contributes.commands） */
     QList<CommandContribution> commands;
     QList<MessageActionContribution> messageActions;
+    QList<ThemeContribution> themes;
 
     // ---- 兼容层派生字段 ----
     // 由 v1 的 type 字段（server/tool/builtin）反推而来，仅供 PluginManager 门面投影，

@@ -77,6 +77,9 @@ private:
     void refreshPluginMenu();
     /** 刷新输入框工具条（ChatComposerToolbar 槽位：插件的菜单项贡献渲染为原生按钮） */
     void refreshComposerToolbar();
+    /** 主题菜单（默认跟随系统 + 插件 contributes.themes） */
+    void setupThemeMenu();
+    void refreshThemeMenu();
     void runPluginMenuAction(const tychat::PluginInfo &plugin, const tychat::PluginMenuItem &item);
     void showPluginStatus(const tychat::PluginInfo &plugin);
     void setupPluginPanels();
@@ -115,6 +118,7 @@ private:
     std::function<void(const QJsonObject &)> m_fileDownloadDone;
     QMenu *m_connectMenu = nullptr;
     QMenu *m_serviceMenu = nullptr;
+    QMenu *m_themeMenu = nullptr;
     /** 插件贡献的独立顶级菜单（标题 → 菜单），刷新时整组重建 */
     QList<QMenu *> m_pluginTopMenus;
     QPushButton *m_cardBtn = nullptr;
