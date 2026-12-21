@@ -53,40 +53,56 @@ QString avatarLetter(const QString &name)
 constexpr qreal kCardPad = 6.0;
 constexpr qreal kCardGap = 6.0;
 
-// 卡片/装饰的唯一纯文本呈现（delegate 的布局与绘制共用；上限与 MessageModel 一致）
-QString extraPlainText(const QJsonObject &card, const QJsonObject &decor, bool foldExpanded,
-                       const QStringList &doneActions)
+// 卡片/装饰的唯一呈现：带主题色的 HTML（delegate 布局与绘制共用；上限与 MessageModel 一致）
+// 专属配色：标题/折叠/链接/边框用 accent；已处理动作/已提交表单用 online 绿；字段标签与描述用 textDim；正文用气泡文字色
+QString extraHtml(const QJsonObject &card, const QJsonObject &decor, bool foldExpanded,
+                  const QStringList &doneActions, const QColor &bodyColor)
 {
+    const ThemeColors &c = Theme::instance().colors();
+    const QString accent = c.accent.name();
+    const QString dim = c.textDim.name();
+    const QString ok = c.online.name();
+    const QString body = bodyColor.name();
+    const auto div = [](const QString &style, const QString &content) {
+        return style.isEmpty() ? QStringLiteral("<div>%1</div>").arg(content)
+                               : QStringLiteral("<div style=\"%1\">%2</div>").arg(style, content);
+    };
     QString out;
     if (!card.isEmpty()) {
         const QString title = card.value(QStringLiteral("title")).toString().trimmed().left(120);
-        const QString body = card.value(QStringLiteral("body")).toString().trimmed().left(4000);
-        if (!title.isEmpty()) out += title + QLatin1Char('\n');
-        if (!body.isEmpty()) out += body + QLatin1Char('\n');
+        const QString text = card.value(QStringLiteral("body")).toString().trimmed().left(4000);
+        if (!title.isEmpty())
+            out += div(QStringLiteral("font-weight:600; color:%1;").arg(accent), title.toHtmlEscaped());
+        if (!text.isEmpty())
+            out += div(QStringLiteral("color:%1;").arg(body),
+                       text.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br/>")));
         const QJsonArray fields = card.value(QStringLiteral("fields")).toArray();
         const int n = qMin(fields.size(), 20);
         for (int i = 0; i < n; ++i) {
             const QJsonObject fo = fields.at(i).toObject();
             const QString label = fo.value(QStringLiteral("label")).toString().left(40);
             const QString value = fo.value(QStringLiteral("value")).toString().left(200);
-            out += label + QStringLiteral("：") + value + QLatin1Char('\n');
+            out += div(QString(),
+                       QStringLiteral("<span style=\"color:%1;\">%2：</span><span style=\"color:%3;\">%4</span>")
+                           .arg(dim, label.toHtmlEscaped(), body, value.toHtmlEscaped()));
         }
         const QJsonArray actions = card.value(QStringLiteral("actions")).toArray();
         if (!actions.isEmpty()) {
-            QString row = QStringLiteral("按钮：");
+            QString row = QStringLiteral("<span style=\"color:%1;\">按钮：</span>").arg(dim);
             for (const QJsonValue &av : actions) {
-                const QString l = av.toObject().value(QStringLiteral("label")).toString().left(24);
-                if (!l.isEmpty()) {
-                    const QString aid = av.toObject().value(QStringLiteral("id")).toString();
-                    row += (doneActions.contains(aid) ? QStringLiteral("[✓ %1] ") : QStringLiteral("[%1] ")).arg(l);
-                }
+                const QJsonObject ao = av.toObject();
+                const QString l = ao.value(QStringLiteral("label")).toString().left(24);
+                if (l.isEmpty()) continue;
+                const bool done = doneActions.contains(ao.value(QStringLiteral("id")).toString());
+                row += QStringLiteral("<span style=\"color:%1;\">[%2%3]</span> ")
+                           .arg(done ? ok : body, done ? QStringLiteral("✓ ") : QString(), l.toHtmlEscaped());
             }
-            out += row.trimmed() + QLatin1Char('\n');
+            out += div(QString(), row.trimmed());
         }
         const QJsonObject form = card.value(QStringLiteral("form")).toObject();
         const QJsonArray ff = form.value(QStringLiteral("fields")).toArray();
         if (!ff.isEmpty()) {
-            QString row = QStringLiteral("表单：");
+            QString row = QStringLiteral("<span style=\"color:%1;\">表单：</span><span style=\"color:%2;\">").arg(dim, body);
             bool first = true;
             for (int i = 0; i < qMin(ff.size(), 8); ++i) {
                 const QJsonObject fo = ff.at(i).toObject();
@@ -95,9 +111,14 @@ QString extraPlainText(const QJsonObject &card, const QJsonObject &decor, bool f
                 if (l.isEmpty()) continue;
                 if (!first) row += QStringLiteral("、");
                 first = false;
-                row += l.left(40);
+                row += l.left(40).toHtmlEscaped();
             }
-            if (!first) out += row + (doneActions.contains(form.value(QStringLiteral("submitAction")).toString(QStringLiteral("submit"))) ? QStringLiteral("（✓ 已提交）") : QString()) + QLatin1Char('\n');
+            if (!first) {
+                row += QStringLiteral("</span>");
+                if (doneActions.contains(form.value(QStringLiteral("submitAction")).toString(QStringLiteral("submit"))))
+                    row += QStringLiteral("<span style=\"color:%1;\">（✓ 已提交）</span>").arg(ok);
+                out += div(QString(), row);
+            }
         }
     }
     if (!decor.isEmpty()) {
@@ -106,13 +127,16 @@ QString extraPlainText(const QJsonObject &card, const QJsonObject &decor, bool f
             const QString title = fold.value(QStringLiteral("title")).toString().trimmed().left(80);
             const QString text = fold.value(QStringLiteral("text")).toString().trimmed().left(4000);
             if (!title.isEmpty() || !text.isEmpty()) {
-                const QString shownTitle = title.isEmpty() ? QStringLiteral("详情") : title;
+                const QString shown = title.isEmpty() ? QStringLiteral("详情") : title;
                 if (foldExpanded) {
-                    out += QStringLiteral("▾ ") + shownTitle + QStringLiteral("（点击收起）") + QLatin1Char('\n');
+                    out += div(QStringLiteral("color:%1;").arg(accent),
+                               QStringLiteral("▾ %1（点击收起）").arg(shown.toHtmlEscaped()));
                     for (const QString &line : text.split(QLatin1Char('\n')))
-                        out += QStringLiteral("│ ") + line + QLatin1Char('\n');
+                        out += div(QStringLiteral("color:%1;").arg(body),
+                                   QStringLiteral("│ %1").arg(line.toHtmlEscaped()));
                 } else {
-                    out += QStringLiteral("▸ ") + shownTitle + QStringLiteral("（点击展开）") + QLatin1Char('\n');
+                    out += div(QStringLiteral("color:%1;").arg(accent),
+                               QStringLiteral("▸ %1（点击展开）").arg(shown.toHtmlEscaped()));
                 }
             }
         }
@@ -122,13 +146,16 @@ QString extraPlainText(const QJsonObject &card, const QJsonObject &decor, bool f
             const QString desc = lp.value(QStringLiteral("description")).toString().trimmed().left(300);
             const QString url = lp.value(QStringLiteral("url")).toString().trimmed().left(500);
             if (!title.isEmpty() || !url.isEmpty()) {
-                out += QStringLiteral("[链接] ") + title + QLatin1Char('\n');
-                if (!desc.isEmpty()) out += QStringLiteral("  ") + desc + QLatin1Char('\n');
-                if (!url.isEmpty()) out += QStringLiteral("  ") + url + QLatin1Char('\n');
+                out += div(QStringLiteral("color:%1;").arg(accent),
+                           QStringLiteral("[链接] %1").arg(title.toHtmlEscaped()));
+                if (!desc.isEmpty())
+                    out += div(QStringLiteral("color:%1;").arg(dim), QStringLiteral("  %1").arg(desc.toHtmlEscaped()));
+                if (!url.isEmpty())
+                    out += div(QStringLiteral("color:%1;").arg(dim), QStringLiteral("  %1").arg(url.toHtmlEscaped()));
             }
         }
     }
-    return out.trimmed();
+    return out;
 }
 
 QFont extraFontFor(const QFont &base)
@@ -176,14 +203,16 @@ MessageBubbleDelegate::Layout MessageBubbleDelegate::computeLayout(
     // 只读卡片 / 渲染装饰：独立带框文本块（不再拼进 TextRole）
     const QJsonObject card = index.data(MessageModel::CardRole).toJsonObject();
     const QJsonObject decor = index.data(MessageModel::DecorRole).toJsonObject();
-    const QString extraPlain = extraPlainText(card, decor, index.data(MessageModel::FoldExpandedRole).toBool(),
-                                               index.data(MessageModel::CardDoneRole).toStringList());
+    const QColor extraBodyColor = L.mine ? Theme::instance().colors().bubbleMineText
+                                          : Theme::instance().colors().bubbleOtherText;
+    const QString extraHtmlStr = extraHtml(card, decor, index.data(MessageModel::FoldExpandedRole).toBool(),
+                                           index.data(MessageModel::CardDoneRole).toStringList(), extraBodyColor);
     QSizeF extraSize;
-    if (!extraPlain.isEmpty()) {
+    if (!extraHtmlStr.isEmpty()) {
         QTextDocument edoc;
         edoc.setDefaultFont(extraFontFor(bodyFont));
         edoc.setDocumentMargin(0);
-        edoc.setPlainText(extraPlain);
+        edoc.setHtml(extraHtmlStr);
         edoc.setTextWidth(-1);
         const qreal ew = qBound<qreal>(120.0, edoc.idealWidth(), qMin<qreal>(maxTextW, 320.0));
         edoc.setTextWidth(ew);
@@ -315,18 +344,18 @@ void MessageBubbleDelegate::paint(QPainter *painter, const QStyleOptionViewItem 
     if (L.hasExtra) {
         const QJsonObject eCard = index.data(MessageModel::CardRole).toJsonObject();
         const QJsonObject eDecor = index.data(MessageModel::DecorRole).toJsonObject();
-        const QString ePlain = extraPlainText(eCard, eDecor, index.data(MessageModel::FoldExpandedRole).toBool(),
-                                               index.data(MessageModel::CardDoneRole).toStringList());
+        const QString eHtml = extraHtml(eCard, eDecor, index.data(MessageModel::FoldExpandedRole).toBool(),
+                                        index.data(MessageModel::CardDoneRole).toStringList(), bodyColor);
         QFont eFont = option.font;
         eFont.setPointSizeF(qMax(8.0, option.font.pointSizeF() - 0.5));
         QTextDocument edoc;
         edoc.setDefaultFont(eFont);
         edoc.setDocumentMargin(0);
-        edoc.setPlainText(ePlain);
+        edoc.setHtml(eHtml);
         edoc.setTextWidth(L.extraSize.width());
 
         painter->save();
-        QPen boxPen(c.textDim);
+        QPen boxPen(c.accent);
         boxPen.setWidthF(1.0);
         painter->setPen(boxPen);
         painter->setBrush(Qt::NoBrush);

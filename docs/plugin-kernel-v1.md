@@ -887,3 +887,16 @@ maxLinesPerPlugin=2000
   （`name（插件名）`）；点击 → `Theme::setSelectedTheme` → `Theme::changed` 重绘 + 发布 `ThemeChanged`（payload 增加 `theme` 字段，`mode` 保留）；
   主题为纯配色数据，扫描到合法清单即列出（不要求激活/信任）。
 - 测试：`tests/test_plugin.cpp::testThemes`（解析过滤/字段白名单/颜色校验/重名）；`tests/test_theme.cpp`（选择浅/深基底主题、覆盖字段生效、未覆盖字段保持内置色、选中主题被移除回退、非法 key 不崩、恢复默认）。
+
+## 卡片 / 装饰专属配色（2026-12-21 补）
+
+- `MessageBubbleDelegate` 的 `extraHtml(card, decor, foldExpanded, doneActions, bodyColor)` 取代原纯文本 `extraPlainText`：布局与绘制共用同一 HTML（`QTextDocument::setHtml`，
+  同样按协议上限截断），使整块可分段着色——
+  - 卡片标题：`accent` 色 + 粗体；卡片/装饰外框：`accent` 色圆角框（原 `textDim`）；
+  - 字段行：`label` 用 `textDim`、`value` 用气泡正文色；正文 `body` 用气泡正文色（换行 `<br/>`）；
+  - 按钮行：未处理 `[label]` 用正文色；已完成 `[✓ label]` 用 `online` 绿色；
+  - 表单行：字段名 `textDim`、已提交 `（✓ 已提交）` 用 `online` 绿；
+  - 折叠块：`▸/▾ 标题（点击展开/收起）` 用 `accent`；展开正文行 `│ …` 用正文色；
+  - 链接预览：`[链接] 标题` 用 `accent`；描述与 URL 用 `textDim`。
+- 测试：`tests/test_card.cpp`（`[card]` 50 项，含带卡片/装饰/已处理状态消息的 `sizeHint` 与离屏 `paint` 不崩）；`[render]` 21 项（气泡预览）无回归；客户端全量 **总计失败 0 项**。
+- 局限：仍用 Unicode 符号（`▸ ▾ ✓`）而非图标资源；未做像素级颜色断言。
