@@ -1547,6 +1547,19 @@ void MainWindow::onAttach()
         setStatusText(QStringLiteral("请先选择一个会话"));
         return;
     }
+    // 文件传输外移过渡（2026-12-21）：装了 TYChatFileTransfer 且已就绪 → 交给插件的 /file 命令
+    // （插件自己弹文件框、HTTP 上传、HostFileSendAsMessage 发文件消息）；否则回退内置 FileClient。
+    if (m_plugins) {
+        const PluginInfo fi = m_plugins->findById(QStringLiteral("TYChatFileTransfer"));
+        if (fi.valid) {
+            const bool took = m_plugins->invokeCommand(
+                fi.id, QStringLiteral("file"), QString(), m_currentConv,
+                [this](bool ok, const QJsonObject &) {
+                    if (!ok) setStatusText(QStringLiteral("文件传输插件未响应（可重试，或使用内置传输）"));
+                });
+            if (took) return;
+        }
+    }
     if (!m_files->isConfigured()) {
         QMessageBox::information(this, QStringLiteral("无法发送文件"),
                                  QStringLiteral("当前服务端没有启用文件传输功能。"));

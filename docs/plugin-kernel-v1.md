@@ -62,7 +62,7 @@
 | `EventBus`、`Registry`、`SlotRegistry`、`Pipeline` | 内核本体 |
 | `PluginHost`（进程管理、RPC、日志、权限） | 内核本体 |
 | 插件管理面板（自举为「内置插件贡献的渲染器」） | 入口必须由内核保证存在，否则插件全坏时用户无法修复 |
-| 文件传输客户端 `FileClient` | v1 保持内置，v2 再议 |
+| 文件传输客户端 `FileClient` | v1 保持内置，v2 再议（2026-12-21 部分外移：附件按钮优先走 `TYChatFileTransfer` 插件 `/file` 命令 / 工具条「文件」按钮；插件未安装/未就绪回退内置；类本体与双击下载仍内置） |
 
 > **`Kernel` 的写操作边界（硬规定）**：Kernel 只读文件系统——扫描、校验、读清单。
 > 安装/删除/备份/改名一律由 `ExPluginManager` 面板或其 RPC 完成。
@@ -900,3 +900,12 @@ maxLinesPerPlugin=2000
   - 链接预览：`[链接] 标题` 用 `accent`；描述与 URL 用 `textDim`。
 - 测试：`tests/test_card.cpp`（`[card]` 50 项，含带卡片/装饰/已处理状态消息的 `sizeHint` 与离屏 `paint` 不崩）；`[render]` 21 项（气泡预览）无回归；客户端全量 **总计失败 0 项**。
 - 局限：仍用 Unicode 符号（`▸ ▾ ✓`）而非图标资源；未做像素级颜色断言。
+
+## FileClient 外移（部分，2026-12-21）
+
+- 插件侧（`plugins/file-transfer/client`，独立 `tychat-plugins` 仓）：清单加 `contributes.commands`（`file`）与 `contributes.menus`（`slot: ChatComposerToolbar`、`label: 文件`、`action: file`）；
+  `main.cjs` 处理 `HostCommandInvoke`（`command=file` → 先回 `{handled:true}` 再异步 `uploadInteractive(conversationId)`，避免 5 s 超时）与 `HostUiAction`（`actionId=file` → 异步 `uploadInteractive(context.conversationId)`）。
+  插件自己用 `HostFileService` 取参数、`HostFilePickOpen` 选文件、Node HTTP 上传、`HostFileSendAsMessage` 发文件消息（HTTP/Range 传输全在 Node 插件里）。
+- 主程序 `MainWindow::onAttach`：若 `TYChatFileTransfer` 插件存在且已就绪 → `invokeCommand(pluginId, "file", ...)` 交给插件；`invokeCommand` 返回 false（未装/未运行/未信任）→ 回退内置 `FileClient`（原逻辑不变）。输入框敲 `/file` 或点击输入框工具条的「文件」按钮也可由插件完成。
+- 仍未外移：`FileClient` 类本身（`core/FileClient.*`）、双击文件消息的下载、`HostFileUpload/Download` 宿主代理（仍以内置 FileClient 实现）；完全移除留 v2。
+- 测试：插件 `test.cjs` 新增 `HostCommandInvoke(file)` / `HostUiAction(file)` → `HostFileService` → `HostFilePickOpen`（取消）→ 状态栏用例；主程序侧为编译验证 + 现有全量测试。
