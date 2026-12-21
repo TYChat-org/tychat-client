@@ -374,7 +374,9 @@ bool writeState(const std::wstring &path, DWORD pid, const HubConfig &c, int por
 //   - 启动后立刻发 PluginHello 握手，并拉起 node + server/hub.js
 //     （子进程输出改写进 settings/hub.log，避免污染协议流）
 //   - 响应 HostPing / HostPipelineInvoke（一律 pass）/ HostShutdown
-//   - 官方 Hub 暂不转发客户端事件；首次配置请在「服务端」菜单以控制台模式先运行一次
+//   - 订阅 AppReady（清单 subscriptions）：收到后 HostNotify 通知端口/邀请码；HostLog 上报关键状态
+//     （清单 permissions 声明 Notify；未授予时内核拒绝，日志已有记录）
+//   - 首次配置请在「服务端」菜单以控制台模式先运行一次
 // ---------------------------------------------------------------------------
 
 void rpcOut(const std::string &line)
@@ -439,6 +441,27 @@ std::string rpcIdToken(const std::string &line)
         ++e;
     }
     return line.substr(p, e - p);
+}
+
+/** 发一个 插件→内核 的 RPC 请求（不等回包；内核按 id 回 result/error，本程序忽略） */
+void rpcSendRequest(const char *id, const char *method, const std::string &paramsJson)
+{
+    rpcOut(std::string("{\"jsonrpc\":\"2.0\",\"id\":\"") + id + "\",\"method\":\"" + method +
+           "\",\"params\":" + paramsJson + "}");
+}
+
+/** HostNotify（需清单声明并授予 Notify；未授予时内核回 -32003，忽略） */
+void rpcNotify(const std::string &title, const std::string &body)
+{
+    rpcSendRequest("notify", "HostNotify",
+                   "{\"title\":\"" + jsonEscape(title) + "\",\"body\":\"" + jsonEscape(body) + "\"}");
+}
+
+/** HostLog（无需权限）：关键状态写进插件日志（插件面板可见） */
+void rpcHostLog(const std::string &level, const std::string &message)
+{
+    rpcSendRequest("log", "HostLog",
+                   "{\"level\":\"" + jsonEscape(level) + "\",\"message\":\"" + jsonEscape(message) + "\"}");
 }
 
 int runRpcMode(const std::wstring &nodeExe, const std::wstring &hubJs)
@@ -519,11 +542,14 @@ int runRpcMode(const std::wstring &nodeExe, const std::wstring &hubJs)
     // 握手（带 id 的请求；内核回 HostWelcome，本程序无需等待即可继续）
     rpcOut("{\"jsonrpc\":\"2.0\",\"id\":\"hello\",\"method\":\"PluginHello\","
            "\"params\":{\"apiVersion\":1,\"pluginVersion\":\"0.1.0\"}}");
+    // 启动成功后上报 HostLog（无需权限）与状态文件并行
+    rpcHostLog("info", "服务端已启动：端口 " + std::to_string(port) + "，邀请码 " + cfg.invite);
 
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
     std::string buffer;
     bool childExited = false;
     bool stopRequested = false;
+    bool notified = false;
 
     while (!childExited && !stopRequested) {
         if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
@@ -569,7 +595,18 @@ int runRpcMode(const std::wstring &nodeExe, const std::wstring &hubJs)
                 }
                 continue;
             }
-            if (method == "HostEvent" || method == "HostWelcome") {
+            if (method == "HostWelcome") {
+                rpcLog("收到 HostWelcome（握手成功）");
+                continue;
+            }
+            if (method == "HostEvent") {
+                const std::string topic = rpcStringField(line, "topic");
+                if (topic == "AppReady" && !notified) {
+                    notified = true;
+                    rpcNotify("TYChat 服务端已就绪",
+                              "端口 " + std::to_string(port) + " · 邀请码 " + cfg.invite +
+                                  "（「服务端 → 运行状态…」可查看）");
+                }
                 continue;
             }
             if (!idToken.empty() && !method.empty()) {

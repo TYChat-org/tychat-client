@@ -868,3 +868,10 @@ maxLinesPerPlugin=2000
 - `sendTextNow(text, card = QJsonObject())`：Outbound 管道只改写文本、`card` 原样透传 → `NetClient::sendMessage(..., card)` → Hub 保留 `body.card` → 各端渲染；
   本地回显 `appendLocal(..., card)` 保留卡片。交互卡片（按钮/表单）仍由插件发起。
 - 测试：无独立 UI 单测（对话框为人工交互）；`test_card.cpp` 覆盖卡片模型/渲染；构建与全量客户端测试通过（0 失败）。
+
+## 官方 Hub 插件接入（2026-12-21）
+
+- 清单（`scripts/package.ps1` 生成 `dist/TYChat-Hub-Plugin/plugin.json`）：新增 `permissions: ["Notify"]` 与 `subscriptions: ["AppReady"]`。
+- `client/tools/backend.cpp` 的 RPC 模式：握手后发 `HostLog` 上报「服务端已启动：端口 X，邀请码 Y」；
+  `HostWelcome` 记录握手成功；`HostEvent(AppReady)` → `HostNotify`「TYChat 服务端已就绪：端口 X · 邀请码 Y」；仍响应 `HostPing {}`、`HostPipelineInvoke pass`、未知方法 `-32601`、`HostShutdown` 退出。
+- 验证：Python 以 `XPR_STDIO=rpc` 驱动重新构建的 `TYChat-backend.exe`（`dist/TYChat-Hub-Plugin`，临时配置 port 18418 / invite E2EINV 起内置 Hub）：PluginHello、HostLog（含 18418）、HostNotify（标题含「服务端」、正文含 18418/E2EINV）、HostPing、未知 `-32601`、HostShutdown 退出码 0 —— 8/8 通过（`dist` 为 gitignore 产物，测试后清理 `settings/`）。
