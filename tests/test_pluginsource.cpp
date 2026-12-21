@@ -9,6 +9,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <cstdio>
 
 #include "core/PluginPackage.h"
@@ -158,6 +161,85 @@ int runPluginSourceTests()
 
     err.clear();
     CHECK(!tychat::PluginSource::rollbackPlugin(QStringLiteral("nosuch"), &restored, &err));
+
+    // ---- HTTP 插件源（本地 QTcpServer 模拟）：fetchIndex / checkUpdates / updateFromSource / 404 ----
+    {
+        QTcpServer server;
+        CHECK(server.listen(QHostAddress::LocalHost, 0));
+        if (server.isListening()) {
+            const QByteArray indexJson = QByteArrayLiteral(
+                "{\"plugins\":[{\"id\":\"srcdemo\",\"version\":\"1.1.0\",\"file\":\"srcdemo-1.1.0.xprplugin\"}]}");
+            QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, &indexJson, &p110]() {
+                while (QTcpSocket *s = server.nextPendingConnection()) {
+                    QObject::connect(s, &QTcpSocket::readyRead, s, [s, &indexJson, &p110]() {
+                        QByteArray buf = s->property("buf").toByteArray();
+                        buf += s->readAll();
+                        s->setProperty("buf", buf);
+                        if (!buf.contains("\r\n\r\n")) return;
+                        const int sp1 = buf.indexOf(' ');
+                        const int sp2 = buf.indexOf(' ', sp1 + 1);
+                        QString path = (sp1 >= 0 && sp2 > sp1) ? QString::fromLatin1(buf.mid(sp1 + 1, sp2 - sp1 - 1)) : QString();
+                        QByteArray body;
+                        QByteArray status = "200 OK";
+                        QByteArray ctype = "application/json";
+                        if (path == QLatin1String("/index.json")) {
+                            body = indexJson;
+                        } else if (path == QLatin1String("/srcdemo-1.1.0.xprplugin")) {
+                            body = p110;
+                            ctype = "application/octet-stream";
+                        } else {
+                            status = "404 Not Found";
+                            body = "{\"error\":\"not found\"}";
+                        }
+                        QByteArray resp = "HTTP/1.1 " + status + "\r\nContent-Type: " + ctype + "\r\nContent-Length: " +
+                                          QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                        s->write(resp);
+                        s->flush();
+                        s->disconnectFromHost();
+                    });
+                    QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+                }
+            });
+            const QString httpSrc = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+
+            QList<tychat::PluginSource::IndexEntry> hidx;
+            err.clear();
+            CHECK(tychat::PluginSource::fetchIndex(httpSrc, &hidx, &err));
+            CHECK_EQ(hidx.size(), 1);
+            if (!hidx.isEmpty()) {
+                CHECK_EQ(hidx[0].id, QStringLiteral("srcdemo"));
+                CHECK_EQ(hidx[0].version, QStringLiteral("1.1.0"));
+                CHECK_EQ(hidx[0].file, QStringLiteral("srcdemo-1.1.0.xprplugin"));
+            }
+
+            // 覆盖安装回 1.0.0，再从 HTTP 源检查到 1.1.0 更新
+            QString id0;
+            err.clear();
+            CHECK(tychat::PluginPackage::install(p100Path, base, true, &id0, &err));
+            CHECK_EQ(tychat::PluginSource::installedVersion(QStringLiteral("srcdemo")), QStringLiteral("1.0.0"));
+            QList<tychat::PluginSource::UpdateInfo> https;
+            err.clear();
+            CHECK(tychat::PluginSource::checkUpdates(httpSrc, &https, &err));
+            CHECK_EQ(https.size(), 1);
+            if (!https.isEmpty()) {
+                CHECK(https[0].hasUpdate);
+                CHECK_EQ(https[0].localVersion, QStringLiteral("1.0.0"));
+                CHECK_EQ(https[0].remoteVersion, QStringLiteral("1.1.0"));
+            }
+            QString hver;
+            err.clear();
+            CHECK(tychat::PluginSource::updateFromSource(QStringLiteral("srcdemo"), httpSrc, &hver, &err));
+            CHECK_EQ(hver, QStringLiteral("1.1.0"));
+            CHECK_EQ(tychat::PluginSource::installedVersion(QStringLiteral("srcdemo")), QStringLiteral("1.1.0"));
+
+            // 404：index / 包路径不存在都报错不崩溃
+            QList<tychat::PluginSource::IndexEntry> bad;
+            err.clear();
+            CHECK(!tychat::PluginSource::fetchIndex(httpSrc + QStringLiteral("/nope"), &bad, &err));
+            CHECK(!err.isEmpty());
+            server.close();
+        }
+    }
 
     QDir(base).removeRecursively();
     QSettings::setDefaultFormat(oldFmt);

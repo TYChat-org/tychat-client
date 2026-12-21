@@ -732,7 +732,7 @@ maxLinesPerPlugin=2000
     在面板「安装插件包…」安装成功（签名有效）后写入。
 - 插件管理面板新增按钮行：**「插件源…」**（输入并保存源）、**「检查更新…」**（列出可更新/最新；询问后逐个更新并汇总成功/失败）、**「回滚上一版」**（对当前选中插件的最近备份回滚，先停止运行中的插件）。
 - 单测：`tests/test_pluginsource.cpp`（43 项：本地目录源、index 解析、checkUpdates、更新 1.0.0→1.1.0、未签名源拒绝、未信任发布者拒绝、发布者不一致拒绝、回滚 1.1.0→1.0.0 与再回滚 1.1.0、无备份失败、源设置往返）。
-- 未自动测：HTTP 源分支（本机无服务端；已由 `OfficialPluginsSetup` 的 HTTP 源实测同格式覆盖）、GUI 按钮点击（代码层已编译）。
+- ~~未自动测：HTTP 源分支~~ **2026-12-21 已测**：`tests/test_pluginsource.cpp` 用本地 `QTcpServer` 模拟 HTTP 源（`/index.json`、`/srcdemo-1.1.0.xprplugin`、404），覆盖 `fetchIndex` / `checkUpdates` / `updateFromSource` / 404 报错（`[pluginsource]` 61/0）；GUI 按钮点击仍未自动测（代码层已编译）。
 - `tests/test_e2e_proc.cpp`（真进程命令→能力 e2e）在受限沙箱（QProcess 管道不可用）会打印跳过并返回 0，桌面/CI 下运行真实进程用例。
 
 ## 客户端权限审计与一键诊断包（P2 §4.3 部分，2026-12-20）
