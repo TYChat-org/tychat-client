@@ -62,7 +62,7 @@
 | `EventBus`、`Registry`、`SlotRegistry`、`Pipeline` | 内核本体 |
 | `PluginHost`（进程管理、RPC、日志、权限） | 内核本体 |
 | 插件管理面板（自举为「内置插件贡献的渲染器」） | 入口必须由内核保证存在，否则插件全坏时用户无法修复 |
-| 文件传输客户端 `FileClient` | ✅ 2026-12-29 彻底外移：主程序删除 `FileClient`、内置附件按钮、双击下载、`HostFileUpload/Download` 代理与 `FileUploaded/FileProgress` 发布；上传/下载全由 `TYChatFileTransfer` 插件实现（工具条「文件」/ `/file`、右键「保存文件到…」、入站自动下载），宿主只留 `HostFileService/Pick/SendAsMessage` |
+| 文件传输客户端 `FileClient` | ✅ 2026-12-30 彻底外移：主程序删除 `FileClient`、内置附件按钮、双击下载、`HostFileUpload/Download` 代理与 `FileUploaded/FileProgress` 发布；上传/下载全由 `TYChatFileTransfer` 插件实现（工具条「文件」/ `/file`、右键「保存文件到…」、入站自动下载），宿主只留 `HostFileService/Pick/SendAsMessage` |
 
 > **`Kernel` 的写操作边界（硬规定）**：Kernel 只读文件系统——扫描、校验、读清单。
 > 安装/删除/备份/改名一律由 `ExPluginManager` 面板或其 RPC 完成。
@@ -900,7 +900,7 @@ maxLinesPerPlugin=2000
 - 测试：`tests/test_card.cpp`（`[card]` 50 项，含带卡片/装饰/已处理状态消息的 `sizeHint` 与离屏 `paint` 不崩）；`[render]` 21 项（气泡预览）无回归；客户端全量 **总计失败 0 项**。
 - 局限：仍用 Unicode 符号（`▸ ▾ ✓`）而非图标资源；未做像素级颜色断言。
 
-## FileClient 外移（完成，2026-12-29）
+## FileClient 外移（完成，2026-12-30）
 
 - 主程序：删除 `src/core/FileClient.*`、内置附件按钮（📎）、双击文件消息下载、`HostFileUpload/Download` 代理（`HostCallbacks.fileUpload/fileDownload` 与 `RpcDispatcher` 分行）、`FileUploaded`/`FileProgress` 事件发布，以及 `tools/filetest.cpp` 与 `tests/test_fileclient.cpp`；`HostFileUpload/Download` 调用落到未知方法返回 `-32601`（协议常量保留兼容 v1）。
 - 宿主只保留：`HostFileService`（会话 `auth.ok` 下发的 host/port/token/maxSize）、`HostFilePickOpen/Save`（系统文件对话框）、`HostFileSendAsMessage`（以当前用户身份发送 `kind=file` 消息）。

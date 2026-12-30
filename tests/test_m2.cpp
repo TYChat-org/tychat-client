@@ -486,7 +486,7 @@ static void testRpcFileSendAsMessage()
 
 static void testRpcFileProxyRemoved()
 {
-    // 2026-12-29 文件传输彻底外移：HostFileUpload / HostFileDownload 宿主代理已移除，
+    // 2026-12-30 文件传输彻底外移：HostFileUpload / HostFileDownload 宿主代理已移除，
     // 调用按未知方法返回 -32601（协议常量保留兼容 v1）。
     FakeHost host;
     RpcDispatcher disp;
