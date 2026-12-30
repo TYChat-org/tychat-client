@@ -422,53 +422,6 @@ void RpcDispatcher::handle(const QString &pluginId, const QString &method, const
         return;
     }
 
-    if (method == QLatin1String(methods::kHostFileUpload)
-        || method == QLatin1String(methods::kHostFileDownload)) {
-        if (!checkPermission(pluginId, permissions::kFileTransfer, manifest, method, channel, id)) {
-            return;
-        }
-        const bool upload = (method == QLatin1String(methods::kHostFileUpload));
-        if ((upload && !m_callbacks.fileUpload) || (!upload && !m_callbacks.fileDownload)) {
-            channel->sendError(id, errors::kInvalidState,
-                               upload ? QStringLiteral("宿主未提供文件上传代理")
-                                      : QStringLiteral("宿主未提供文件下载代理"));
-            return;
-        }
-        if (upload) {
-            if (params.value(QStringLiteral("path")).toString().isEmpty()) {
-                channel->sendError(id, errors::kInvalidParams, QStringLiteral("缺 path"));
-                return;
-            }
-        } else if (params.value(QStringLiteral("fileId")).toString().isEmpty()
-                   || params.value(QStringLiteral("savePath")).toString().isEmpty()) {
-            channel->sendError(id, errors::kInvalidParams,
-                               QStringLiteral("缺 fileId 或 savePath"));
-            return;
-        }
-
-        // 代理传输是异步的：回调完成后再以原 id 回包
-        QPointer<RpcChannel> ch(channel);
-        const QJsonValue idCopy = id;
-        auto done = [ch, idCopy](const QJsonObject &result) {
-            if (!ch) return; // 插件已断开
-            if (result.value(QStringLiteral("ok")).toBool()) {
-                ch->sendResult(idCopy, result);
-            } else {
-                ch->sendError(idCopy, errors::kInvalidState,
-                              result.value(QStringLiteral("error"))
-                                  .toString(QStringLiteral("文件传输失败")));
-            }
-        };
-        if (upload) {
-            m_callbacks.fileUpload(pluginId, params.value(QStringLiteral("path")).toString(), done);
-        } else {
-            m_callbacks.fileDownload(pluginId,
-                                     params.value(QStringLiteral("fileId")).toString(),
-                                     params.value(QStringLiteral("savePath")).toString(), done);
-        }
-        return;
-    }
-
     // ---- host.stop ----
     if (method == QLatin1String(methods::kHostStop)) {
         emit stopRequested(pluginId);

@@ -10,7 +10,6 @@
 
 #include "core/NetClient.h"
 #include "core/PluginManager.h"
-#include "core/FileClient.h"
 
 class QListWidget;
 class QListWidgetItem;
@@ -62,11 +61,6 @@ private slots:
     void onConversationClicked();
     void onMemberClicked(QListWidgetItem *item);
     void sendCurrent();
-    void onAttach();
-    void onUploadProgress(qint64 sent, qint64 total);
-    void onUploadFinished(const QJsonObject &meta);
-    void onUploadFailed(const QString &error);
-    void onChatViewDoubleClicked(const QModelIndex &index);
 
 private:
     void buildUi();
@@ -111,18 +105,12 @@ private:
     SessionStore *m_store = nullptr;
     PluginManager *m_plugins = nullptr;
     PanelRendererRegistry *m_renderers = nullptr;
-    FileClient *m_files = nullptr;
-    /** HostFileUpload 代理上传等待者（空表示当前上传来自内置附件按钮） */
-    std::function<void(const QJsonObject &)> m_fileUploadDone;
-    /** HostFileDownload 代理下载等待者 */
-    std::function<void(const QJsonObject &)> m_fileDownloadDone;
     QMenu *m_connectMenu = nullptr;
     QMenu *m_serviceMenu = nullptr;
     QMenu *m_themeMenu = nullptr;
     /** 插件贡献的独立顶级菜单（标题 → 菜单），刷新时整组重建 */
     QList<QMenu *> m_pluginTopMenus;
     QPushButton *m_cardBtn = nullptr;
-    QPushButton *m_attachBtn = nullptr;
     QTabWidget *m_rightTabs = nullptr;
     /** 已向插件发过 HostPanelPull 的面板：key = pluginId + "/" + panelId */
     QSet<QString> m_pulledPanels;

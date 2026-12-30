@@ -40,7 +40,7 @@ param(
     [switch]$Clean,
     [switch]$Test,
     [switch]$Tool,
-    [ValidateSet('probe', 'filetest')]
+    [ValidateSet('probe')]
     [string]$ToolName = 'probe',
     [switch]$Backend
 )

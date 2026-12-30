@@ -1,4 +1,4 @@
-// 事件发布点测试：AppReady（粘性）/ ConvOpened / ChatMessageAcked / FileUploaded / ThemeChanged。
+// 事件发布点测试：AppReady（粘性）/ ConvOpened / ChatMessageAcked / ThemeChanged。
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -12,7 +12,6 @@
 
 #include <cstdio>
 
-#include "core/FileClient.h"
 #include "core/NetClient.h"
 #include "core/PluginManager.h"
 #include "core/SessionStore.h"
@@ -99,16 +98,14 @@ int runEventTests()
     auto *pm = win.findChild<PluginManager *>();
     auto *store = win.findChild<SessionStore *>();
     auto *net = win.findChild<NetClient *>();
-    auto *files = win.findChild<FileClient *>();
     auto *bus = pm ? pm->findChild<xpr::EventBus *>() : nullptr;
 
     CHECK(pm != nullptr);
     CHECK(store != nullptr);
     CHECK(net != nullptr);
-    CHECK(files != nullptr);
     CHECK(bus != nullptr);
 
-    if (pm && store && net && files && bus) {
+    if (pm && store && net && bus) {
         const QString probe = QStringLiteral("events-probe");
         QHash<QString, QList<QJsonObject>> seen;
         QObject::connect(bus, &xpr::EventBus::deliver, &win,
@@ -121,7 +118,6 @@ int runEventTests()
                        {QString::fromLatin1(xpr::events::kAppReady),
                         QString::fromLatin1(xpr::events::kConvOpened),
                         QString::fromLatin1(xpr::events::kMessageAcked),
-                        QString::fromLatin1(xpr::events::kFileUploaded),
                         QString::fromLatin1(xpr::events::kThemeChanged)});
 
         // AppReady 在 MainWindow 构造末尾粘性发布；订阅晚于构造 → 补收一次，payload 为空对象。
@@ -140,24 +136,6 @@ int runEventTests()
         CHECK_EQ(acks.value(0).value(QStringLiteral("id")).toString(),
                  QStringLiteral("local-1"));
         CHECK_EQ(acks.value(0).value(QStringLiteral("seq")).toInteger(), qint64(42));
-
-        // FileUploaded：上传完成 meta → 投影 file {name,size,sha256}
-        QJsonObject meta;
-        meta.insert(QStringLiteral("id"), QStringLiteral("f-1"));
-        meta.insert(QStringLiteral("name"), QStringLiteral("a.txt"));
-        meta.insert(QStringLiteral("size"), 3);
-        meta.insert(QStringLiteral("sha256"), QStringLiteral("abc123"));
-        meta.insert(QStringLiteral("mime"), QStringLiteral("text/plain"));
-        CHECK(QMetaObject::invokeMethod(files, "uploadFinished", Qt::DirectConnection,
-                                        Q_ARG(QJsonObject, meta)));
-        pumpEvents();
-        const QList<QJsonObject> ups = seen.value(QStringLiteral("FileUploaded"));
-        CHECK_EQ(ups.size(), 1);
-        const QJsonObject file = ups.value(0).value(QStringLiteral("file")).toObject();
-        CHECK_EQ(file.value(QStringLiteral("name")).toString(), QStringLiteral("a.txt"));
-        CHECK_EQ(file.value(QStringLiteral("size")).toInteger(), qint64(3));
-        CHECK_EQ(file.value(QStringLiteral("sha256")).toString(), QStringLiteral("abc123"));
-        CHECK_EQ(file.size(), 3);
 
         // ThemeChanged：强制切深色拿到 dark，恢复后拿到 light
         Theme::instance().setForcedDark(true);

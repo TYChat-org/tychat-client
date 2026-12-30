@@ -35,7 +35,9 @@ struct HostCallbacks
     /** 状态栏文本（slot: StatusbarLeft / StatusbarRight） */
     std::function<void(const QString &slot, const QString &text, int ttlMs)> setStatusBar;
 
-    // ---- 文件传输宿主代理（HostFile*，权限 FileTransfer）----
+    // ---- 文件传输宿主能力（HostFile*，权限 FileTransfer）----
+    // 主程序不含文件传输实现（无 FileClient / 上传下载代理）；只提供服务参数、文件对话框与发送文件消息，
+    // HTTP 上传 / Range 断点续传下载全部在客户端插件（TYChatFileTransfer）里完成。
 
     /**
      * 当前文件服务会话参数：{host, port, token, maxSize}；未启用时返回空对象。
@@ -50,19 +52,6 @@ struct HostCallbacks
     std::function<QString(const QString &conversationId, const QJsonObject &fileMeta,
                           QString *error)>
         sendFileMessage;
-
-    /**
-     * 宿主代理上传：由宿主内置 FileClient 实际完成（插件也可以自己 HTTP）。
-     * path 为本地路径；done({ok:true, meta}) 或 done({ok:false, error})，可异步调用。
-     */
-    std::function<void(const QString &pluginId, const QString &path,
-                       std::function<void(const QJsonObject &)> done)>
-        fileUpload;
-
-    /** 宿主代理下载：done({ok:true, savePath}) 或 done({ok:false, error})，可异步调用 */
-    std::function<void(const QString &pluginId, const QString &fileId, const QString &savePath,
-                       std::function<void(const QJsonObject &)> done)>
-        fileDownload;
 
     bool isValid() const { return bool(sendMessage) && bool(conversations); }
 };

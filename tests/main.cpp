@@ -24,7 +24,6 @@ int runDiagnosticsTests();
 int runCardTests();
 int runThemeTests();
 int runCircuitTests();
-int runFileClientTests();
 int runRenderTests();
 
 int main(int argc, char **argv)
@@ -59,7 +58,6 @@ int main(int argc, char **argv)
     failures += runCardTests();
     failures += runThemeTests();
     failures += runCircuitTests();
-    failures += runFileClientTests();
     failures += runRenderTests();
 
     std::printf("\n=== 总计失败 %d 项 ===\n", failures);

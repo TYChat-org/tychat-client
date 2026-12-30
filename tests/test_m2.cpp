@@ -484,78 +484,27 @@ static void testRpcFileSendAsMessage()
              int(errors::kInvalidParams));
 }
 
-static void testRpcFileProxyUploadIsAsync()
+static void testRpcFileProxyRemoved()
 {
-    HostCallbacks cb;
-    QString gotPath;
-    auto pendingDone = std::make_shared<std::function<void(const QJsonObject &)>>();
-    cb.fileUpload = [&](const QString &, const QString &path,
-                        std::function<void(const QJsonObject &)> done) {
-        gotPath = path;
-        *pendingDone = std::move(done);
-    };
-
+    // 2026-12-29 文件传输彻底外移：HostFileUpload / HostFileDownload 宿主代理已移除，
+    // 调用按未知方法返回 -32601（协议常量保留兼容 v1）。
+    FakeHost host;
     RpcDispatcher disp;
-    disp.setCallbacks(cb);
-    MemoryTrustStore store;
-    disp.setTrustStore(&store);
+    disp.setCallbacks(host.callbacks());
     RpcChannel ch;
-
     const Manifest m = manifestWith(QStringLiteral("file-proxy"),
-                                    { QString::fromLatin1(permissions::kFileTransfer) });
-    TrustRecord rec;
-    rec.hash = m.manifestHash;
-    rec.grants = m.permissions;
-    store.save(m.id, rec);
-
-    QByteArray reply;
-    QObject::connect(&ch, &RpcChannel::sendLine,
-                     [&reply](const QByteArray &line) { reply.append(line); });
-
-    QJsonObject params;
-    params.insert(QStringLiteral("path"), QStringLiteral("C:/tmp/a.bin"));
-    disp.handle(m.id, QString::fromLatin1(methods::kHostFileUpload), QJsonValue(7), params, &ch, m);
-
-    // 代理是异步的：此刻还没有回包，但宿主已被调用
-    CHECK(reply.isEmpty());
-    CHECK_EQ(gotPath, QStringLiteral("C:/tmp/a.bin"));
-    CHECK(*pendingDone != nullptr);
-
-    QJsonObject meta;
-    meta.insert(QStringLiteral("id"), QStringLiteral("f1"));
-    meta.insert(QStringLiteral("name"), QStringLiteral("a.bin"));
-    QJsonObject ok;
-    ok.insert(QStringLiteral("ok"), true);
-    ok.insert(QStringLiteral("meta"), meta);
-    (*pendingDone)(ok);
-
-    const QJsonObject res = QJsonDocument::fromJson(reply).object();
-    CHECK_EQ(res.value(QStringLiteral("id")).toInt(), 7);
-    CHECK_EQ(res.value(QStringLiteral("result")).toObject().value(QStringLiteral("meta")).toObject()
-                 .value(QStringLiteral("id")).toString(),
-             QStringLiteral("f1"));
-
-    // 失败路径：失败结果 → error 回包（-32004）
-    reply.clear();
-    *pendingDone = nullptr;
-    disp.handle(m.id, QString::fromLatin1(methods::kHostFileUpload), QJsonValue(8), params, &ch, m);
-    QJsonObject fail;
-    fail.insert(QStringLiteral("ok"), false);
-    fail.insert(QStringLiteral("error"), QStringLiteral("磁盘已满"));
-    (*pendingDone)(fail);
-    const QJsonObject errReply = QJsonDocument::fromJson(reply).object();
-    CHECK_EQ(errReply.value(QStringLiteral("id")).toInt(), 8);
-    CHECK_EQ(errReply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
-             int(errors::kInvalidState));
-    CHECK(errReply.value(QStringLiteral("error")).toObject().value(QStringLiteral("message"))
-              .toString().contains(QStringLiteral("磁盘已满")));
-
-    // 缺 path → -32602
-    reply.clear();
-    disp.handle(m.id, QString::fromLatin1(methods::kHostFileUpload), QJsonValue(9), QJsonObject(), &ch, m);
-    CHECK_EQ(QJsonDocument::fromJson(reply).object().value(QStringLiteral("error")).toObject()
-                 .value(QStringLiteral("code")).toInt(),
-             int(errors::kInvalidParams));
+                                    {QString::fromLatin1(permissions::kFileTransfer)});
+    QJsonObject up;
+    up.insert(QStringLiteral("path"), QStringLiteral("C:/tmp/a.bin"));
+    const QJsonObject upReply = dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFileUpload), up);
+    CHECK_EQ(upReply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+             int(errors::kMethodNotFound));
+    QJsonObject dn;
+    dn.insert(QStringLiteral("fileId"), QStringLiteral("f1"));
+    dn.insert(QStringLiteral("savePath"), QStringLiteral("C:/tmp/a.bin"));
+    const QJsonObject dnReply = dispatch(disp, ch, m, QString::fromLatin1(methods::kHostFileDownload), dn);
+    CHECK_EQ(dnReply.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt(),
+             int(errors::kMethodNotFound));
 }
 
 static void testRpcChannelCancelAllFailsPending()
@@ -697,7 +646,7 @@ int runM2Tests()
     testRpcFileRequiresPermission();
     testRpcFileServiceAndDialogs();
     testRpcFileSendAsMessage();
-    testRpcFileProxyUploadIsAsync();
+    testRpcFileProxyRemoved();
     testRpcChannelCancelAllFailsPending();
     testConfigSchemaAndSecret();
 

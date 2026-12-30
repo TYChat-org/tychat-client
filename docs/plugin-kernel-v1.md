@@ -62,7 +62,7 @@
 | `EventBus`、`Registry`、`SlotRegistry`、`Pipeline` | 内核本体 |
 | `PluginHost`（进程管理、RPC、日志、权限） | 内核本体 |
 | 插件管理面板（自举为「内置插件贡献的渲染器」） | 入口必须由内核保证存在，否则插件全坏时用户无法修复 |
-| 文件传输客户端 `FileClient` | v1 保持内置，v2 再议（2026-12-21 部分外移：附件按钮优先走 `TYChatFileTransfer` 插件 `/file` 命令 / 工具条「文件」按钮；插件未安装/未就绪回退内置；类本体与双击下载仍内置） |
+| 文件传输客户端 `FileClient` | ✅ 2026-12-29 彻底外移：主程序删除 `FileClient`、内置附件按钮、双击下载、`HostFileUpload/Download` 代理与 `FileUploaded/FileProgress` 发布；上传/下载全由 `TYChatFileTransfer` 插件实现（工具条「文件」/ `/file`、右键「保存文件到…」、入站自动下载），宿主只留 `HostFileService/Pick/SendAsMessage` |
 
 > **`Kernel` 的写操作边界（硬规定）**：Kernel 只读文件系统——扫描、校验、读清单。
 > 安装/删除/备份/改名一律由 `ExPluginManager` 面板或其 RPC 完成。
@@ -279,7 +279,6 @@ Discovered ─► Validated ─► Armed ─► Starting ─► Handshaking ─�
 | `ChatMessageInbound` | 收到消息（落库后、渲染前） | 消息对象 |
 | `ChatMessageOutbound` | 用户发出（编码前） | 消息对象 |
 | `ChatMessageAcked` | 服务端 ack | `{id, seq}` |
-| `FileUploaded` | 上传完成 | 文件元数据 |
 | `ThemeChanged` | 深浅色切换 | `{mode}` |
 | `PluginError` | 任意插件故障 | `{pluginId, code, message}` |
 
@@ -901,11 +900,14 @@ maxLinesPerPlugin=2000
 - 测试：`tests/test_card.cpp`（`[card]` 50 项，含带卡片/装饰/已处理状态消息的 `sizeHint` 与离屏 `paint` 不崩）；`[render]` 21 项（气泡预览）无回归；客户端全量 **总计失败 0 项**。
 - 局限：仍用 Unicode 符号（`▸ ▾ ✓`）而非图标资源；未做像素级颜色断言。
 
-## FileClient 外移（部分，2026-12-21）
+## FileClient 外移（完成，2026-12-29）
 
-- 插件侧（`plugins/file-transfer/client`，独立 `tychat-plugins` 仓）：清单加 `contributes.commands`（`file`）与 `contributes.menus`（`slot: ChatComposerToolbar`、`label: 文件`、`action: file`）；
-  `main.cjs` 处理 `HostCommandInvoke`（`command=file` → 先回 `{handled:true}` 再异步 `uploadInteractive(conversationId)`，避免 5 s 超时）与 `HostUiAction`（`actionId=file` → 异步 `uploadInteractive(context.conversationId)`）。
-  插件自己用 `HostFileService` 取参数、`HostFilePickOpen` 选文件、Node HTTP 上传、`HostFileSendAsMessage` 发文件消息（HTTP/Range 传输全在 Node 插件里）。
-- 主程序 `MainWindow::onAttach`：若 `TYChatFileTransfer` 插件存在且已就绪 → `invokeCommand(pluginId, "file", ...)` 交给插件；`invokeCommand` 返回 false（未装/未运行/未信任）→ 回退内置 `FileClient`（原逻辑不变）。输入框敲 `/file` 或点击输入框工具条的「文件」按钮也可由插件完成。
-- 仍未外移：`FileClient` 类本身（`core/FileClient.*`）、双击文件消息的下载、`HostFileUpload/Download` 宿主代理（仍以内置 FileClient 实现）；完全移除留 v2。
-- 测试：插件 `test.cjs` 新增 `HostCommandInvoke(file)` / `HostUiAction(file)` → `HostFileService` → `HostFilePickOpen`（取消）→ 状态栏用例；主程序侧为编译验证 + 现有全量测试。
+- 主程序：删除 `src/core/FileClient.*`、内置附件按钮（📎）、双击文件消息下载、`HostFileUpload/Download` 代理（`HostCallbacks.fileUpload/fileDownload` 与 `RpcDispatcher` 分行）、`FileUploaded`/`FileProgress` 事件发布，以及 `tools/filetest.cpp` 与 `tests/test_fileclient.cpp`；`HostFileUpload/Download` 调用落到未知方法返回 `-32601`（协议常量保留兼容 v1）。
+- 宿主只保留：`HostFileService`（会话 `auth.ok` 下发的 host/port/token/maxSize）、`HostFilePickOpen/Save`（系统文件对话框）、`HostFileSendAsMessage`（以当前用户身份发送 `kind=file` 消息）。
+- 插件侧（`plugins/file-transfer/client`，`TYChatFileTransfer` 1.1.0）：
+  - 上传：`contributes.commands`（`file`，`/file`）与 `contributes.menus`（`slot: ChatComposerToolbar`、`label: 文件`、`action: file`）→ `HostFilePickOpen` → Node HTTP `POST /api/files` → `HostFileSendAsMessage`；
+  - 下载：`contributes.messageActions`（`save-file`，「保存文件到…」，权限 `FileTransfer`）→ `HostMessagePickSave`（`HostFilePickSave`）→ Node HTTP `GET /api/files/:id`（`.part` + `Range` 断点续传）；
+  - 入站 `kind:file` 消息自动下载到插件目录 `downloads/`；进度/结果用 `UiStatusbarSet` 提示；
+  - `HostMessageAction` 的 `message` 投影增加可选 `kind`（`text`/`file`）与 `file`（`{id,name,size,mime?,sha256?}`），供右键动作识别文件消息。
+- 发布：`scripts/package.ps1` 把 `plugins/file-transfer/client/` 随包复制到 `dist/TYChat/ExPlugin/TYChatFileTransfer/`，安装包内即带该插件。
+- 测试：`plugins/file-transfer/client/test.cjs` 9 项（含 `HostMessageAction(save-file)` → 下载落盘）；客户端全量测试（`[rpc]` 含 `HostFileUpload/Download → -32601`、`[events]` 去掉 `FileUploaded`）通过。

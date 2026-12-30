@@ -11,7 +11,7 @@ TYChat 桌面客户端：Qt 6.8.3（MinGW）/ C++17，以及进程外插件内�
 | `src/xpr/` | XPR 插件内核：进程宿主、RPC、事件总线、管道、信任 |
 | `src/main.cpp` | 入口 |
 | `tests/` | 单元测试与端到端测试（`tests/fixtures/` 为测试夹具） |
-| `tools/` | `probe` / `filetest` / `backend` 三个辅助工具 |
+| `tools/` | `probe` / `backend` 两个辅助工具 |
 | `resources/` | 图标、清单、Qt 资源 |
 | `scripts/build-client.ps1` | 构建入口（不依赖 CMake；脚本自动处理含中文路径的 MinGW 问题） |
 | `docs/plugin-kernel-v1.md` | 客户端插件内核设计与里程碑 |
@@ -44,9 +44,8 @@ pwsh -NoProfile -File scripts/build-client.ps1 -Test
 $env:QT_PLUGIN_PATH = 'D:\Qt\6.8.3\mingw_64\plugins'
 build\client\bin\tychat-tests.exe
 
-# 工具：probe（默认）/ filetest / backend
+# 工具：probe（默认）/ backend
 pwsh -NoProfile -File scripts/build-client.ps1 -Tool
-pwsh -NoProfile -File scripts/build-client.ps1 -Tool -ToolName filetest
 pwsh -NoProfile -File scripts/build-client.ps1 -Backend
 ```
 

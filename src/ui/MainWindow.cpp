@@ -219,7 +219,6 @@ MainWindow::MainWindow(QWidget *parent)
     resize(1080, 720);
 
     m_net = new NetClient(this);
-    m_files = new FileClient(this);
     m_store = new SessionStore(this);
     m_store->bindTo(m_net);
 
@@ -307,9 +306,9 @@ MainWindow::MainWindow(QWidget *parent)
             setStatusText(text);
         };
 
-        // ---- 文件传输宿主代理（HostFile*，权限 FileTransfer）----
-        // 会话参数给插件用于「自己在 Node 里做 HTTP/Range 传输」；
-        // upload/download 是宿主用内置 FileClient 完成的代理路径。
+        // ---- 文件传输宿主能力（HostFile*，权限 FileTransfer）----
+        // 主程序不含文件传输实现（无 FileClient / 上传下载代理 / 内置附件按钮 / 双击下载）；
+        // 只提供：会话参数（插件自己在 Node 里做 HTTP/Range 传输）、文件对话框、发送文件消息。
         cb.fileService = [this]() -> QJsonObject {
             QJsonObject svc;
             if (m_net->filePort() <= 0 || m_net->fileToken().isEmpty()) return svc;
@@ -333,29 +332,6 @@ MainWindow::MainWindow(QWidget *parent)
             const QString id = m_net->sendFileMessage(conv, meta);
             if (id.isEmpty() && error) *error = QStringLiteral("连接未就绪或会话不存在");
             return id;
-        };
-        cb.fileUpload = [this](const QString &, const QString &path,
-                               std::function<void(const QJsonObject &)> done) {
-            if (!m_files || !m_files->isConfigured()) {
-                done(QJsonObject{ { QStringLiteral("ok"), false },
-                                  { QStringLiteral("error"), QStringLiteral("文件服务未就绪") } });
-                return;
-            }
-            m_fileUploadDone = std::move(done);
-            m_attachBtn->setEnabled(false);
-            setStatusText(QStringLiteral("正在上传 %1 ...").arg(QFileInfo(path).fileName()));
-            m_files->upload(path);
-        };
-        cb.fileDownload = [this](const QString &, const QString &fileId, const QString &savePath,
-                                 std::function<void(const QJsonObject &)> done) {
-            if (!m_files || !m_files->isConfigured()) {
-                done(QJsonObject{ { QStringLiteral("ok"), false },
-                                  { QStringLiteral("error"), QStringLiteral("文件服务未就绪") } });
-                return;
-            }
-            m_fileDownloadDone = std::move(done);
-            setStatusText(QStringLiteral("正在下载 %1 ...").arg(fileId));
-            m_files->download(fileId, savePath);
         };
         m_plugins->setHostCallbacks(cb);
     }
@@ -570,9 +546,6 @@ void MainWindow::buildUi()
     centerLayout->addWidget(m_chatView, 1);
 
     auto *inputRow = new QHBoxLayout();
-    m_attachBtn = new QPushButton(QStringLiteral("📎"), centerPanel);
-    m_attachBtn->setToolTip(QStringLiteral("发送文件"));
-    m_attachBtn->setFixedWidth(40);
     m_cardBtn = new QPushButton(QStringLiteral("卡片"), centerPanel);
     m_cardBtn->setToolTip(QStringLiteral("发送只读卡片消息"));
     m_input = new QPlainTextEdit(centerPanel);
@@ -590,7 +563,6 @@ void MainWindow::buildUi()
             [this](QListWidgetItem *) { completeCommandFromPopup(); });
     m_sendBtn = new QPushButton(QStringLiteral("发送"), centerPanel);
     m_sendBtn->setMinimumWidth(80);
-    inputRow->addWidget(m_attachBtn, 0, Qt::AlignBottom);
     inputRow->addWidget(m_cardBtn, 0, Qt::AlignBottom);
     connect(m_cardBtn, &QPushButton::clicked, this, &MainWindow::onComposeCard);
     inputRow->addWidget(m_input, 1);
@@ -659,39 +631,6 @@ void MainWindow::wireSignals()
     connect(m_convList, &QListWidget::itemClicked, this, &MainWindow::onConversationClicked);
     connect(m_memberList, &QListWidget::itemClicked, this, &MainWindow::onMemberClicked);
     connect(m_sendBtn, &QPushButton::clicked, this, &MainWindow::sendCurrent);
-    connect(m_attachBtn, &QPushButton::clicked, this, &MainWindow::onAttach);
-
-    connect(m_files, &FileClient::uploadProgress, this, &MainWindow::onUploadProgress);
-    connect(m_files, &FileClient::uploadFinished, this, &MainWindow::onUploadFinished);
-    connect(m_files, &FileClient::uploadFailed, this, &MainWindow::onUploadFailed);
-    connect(m_files, &FileClient::downloadFinished, this, [this](const QString &path) {
-        if (!m_fileDownloadDone) return;
-        auto done = std::move(m_fileDownloadDone);
-        m_fileDownloadDone = nullptr;
-        QJsonObject r;
-        r.insert(QStringLiteral("ok"), true);
-        r.insert(QStringLiteral("savePath"), path);
-        done(r);
-    });
-    connect(m_files, &FileClient::downloadFailed, this, [this](const QString &error) {
-        if (!m_fileDownloadDone) return;
-        auto done = std::move(m_fileDownloadDone);
-        m_fileDownloadDone = nullptr;
-        QJsonObject r;
-        r.insert(QStringLiteral("ok"), false);
-        r.insert(QStringLiteral("error"), error);
-        done(r);
-    });
-    connect(m_files, &FileClient::downloadProgress, this, [this](qint64 rec, qint64 total) {
-        if (!m_plugins) return;
-        QJsonObject p;
-        p.insert(QStringLiteral("kind"), QStringLiteral("download"));
-        p.insert(QStringLiteral("received"), double(rec));
-        p.insert(QStringLiteral("total"), double(total));
-        m_plugins->publish(QStringLiteral("FileProgress"), p);
-    });
-
-    connect(m_chatView, &QListView::doubleClicked, this, &MainWindow::onChatViewDoubleClicked);
 
     connect(m_store, &SessionStore::unreadChanged, this, [this](const QString &, int) {
         updateTrayUnread();
@@ -1252,15 +1191,6 @@ void MainWindow::onReady()
     setStatusText(QStringLiteral("已连接 · %1").arg(m_net->userName()));
     setWindowTitle(QStringLiteral("TYChat — %1").arg(m_net->userName()));
 
-    // 配置文件服务
-    if (m_net->filePort() > 0 && !m_net->fileToken().isEmpty()) {
-        m_files->configure(m_net->host(), m_net->filePort(), m_net->fileToken(), m_net->maxFileSize());
-        m_attachBtn->setEnabled(true);
-    } else {
-        m_attachBtn->setEnabled(false);
-        m_attachBtn->setToolTip(QStringLiteral("服务端未启用文件传输"));
-    }
-
     if (!m_store->hasConversation(QStringLiteral("#general"))) {
         m_store->ensureConversation(QStringLiteral("#general"), QStringLiteral("general"));
     }
@@ -1541,137 +1471,6 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
-void MainWindow::onAttach()
-{
-    if (m_currentConv.isEmpty()) {
-        setStatusText(QStringLiteral("请先选择一个会话"));
-        return;
-    }
-    // 文件传输外移过渡（2026-12-21）：装了 TYChatFileTransfer 且已就绪 → 交给插件的 /file 命令
-    // （插件自己弹文件框、HTTP 上传、HostFileSendAsMessage 发文件消息）；否则回退内置 FileClient。
-    if (m_plugins) {
-        const PluginInfo fi = m_plugins->findById(QStringLiteral("TYChatFileTransfer"));
-        if (fi.valid) {
-            const bool took = m_plugins->invokeCommand(
-                fi.id, QStringLiteral("file"), QString(), m_currentConv,
-                [this](bool ok, const QJsonObject &) {
-                    if (!ok) setStatusText(QStringLiteral("文件传输插件未响应（可重试，或使用内置传输）"));
-                });
-            if (took) return;
-        }
-    }
-    if (!m_files->isConfigured()) {
-        QMessageBox::information(this, QStringLiteral("无法发送文件"),
-                                 QStringLiteral("当前服务端没有启用文件传输功能。"));
-        return;
-    }
-
-    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择要发送的文件"));
-    if (path.isEmpty()) return;
-
-    setStatusText(QStringLiteral("正在上传 %1 ...").arg(QFileInfo(path).fileName()));
-    m_attachBtn->setEnabled(false);
-    m_files->upload(path);
-}
-
-void MainWindow::onUploadProgress(qint64 sent, qint64 total)
-{
-    if (total <= 0) return;
-    const int pct = int(sent * 100 / total);
-    setStatusText(QStringLiteral("上传中 %1%  (%2 / %3)")
-                      .arg(pct)
-                      .arg(sent / 1024)
-                      .arg(total / 1024));
-    if (m_plugins) {
-        QJsonObject p;
-        p.insert(QStringLiteral("kind"), QStringLiteral("upload"));
-        p.insert(QStringLiteral("sent"), double(sent));
-        p.insert(QStringLiteral("total"), double(total));
-        m_plugins->publish(QStringLiteral("FileProgress"), p);
-    }
-}
-
-void MainWindow::onUploadFinished(const QJsonObject &meta)
-{
-    m_attachBtn->setEnabled(true);
-
-    // 契约事件 FileUploaded：上传完成（代理上传与内置附件都算）
-    if (m_plugins) {
-        QJsonObject file;
-        file.insert(QStringLiteral("name"), meta.value(QStringLiteral("name")).toString());
-        file.insert(QStringLiteral("size"), meta.value(QStringLiteral("size")).toDouble());
-        file.insert(QStringLiteral("sha256"), meta.value(QStringLiteral("sha256")).toString());
-        QJsonObject payload;
-        payload.insert(QStringLiteral("file"), file);
-        m_plugins->publish(QStringLiteral("FileUploaded"), payload);
-    }
-
-    // 代理上传（HostFileUpload）：结果回给插件，不自动发消息
-    if (m_fileUploadDone) {
-        auto done = std::move(m_fileUploadDone);
-        m_fileUploadDone = nullptr;
-        QJsonObject r;
-        r.insert(QStringLiteral("ok"), true);
-        r.insert(QStringLiteral("meta"), meta);
-        done(r);
-        return;
-    }
-
-    if (m_currentConv.isEmpty()) {
-        setStatusText(QStringLiteral("上传完成，但没有选中的会话"));
-        return;
-    }
-
-    const QString id = m_net->sendFileMessage(m_currentConv, meta);
-    if (id.isEmpty()) {
-        setStatusText(QStringLiteral("发送失败：连接未就绪"));
-        return;
-    }
-
-    setStatusText(QStringLiteral("已发送文件：%1").arg(meta.value(QStringLiteral("name")).toString()));
-}
-
-void MainWindow::onUploadFailed(const QString &error)
-{
-    m_attachBtn->setEnabled(true);
-    setStatusText(QStringLiteral("上传失败：%1").arg(error));
-    if (m_fileUploadDone) {
-        auto done = std::move(m_fileUploadDone);
-        m_fileUploadDone = nullptr;
-        QJsonObject r;
-        r.insert(QStringLiteral("ok"), false);
-        r.insert(QStringLiteral("error"), error);
-        done(r);
-        return;
-    }
-    QMessageBox::warning(this, QStringLiteral("上传失败"), error);
-}
-
-void MainWindow::onChatViewDoubleClicked(const QModelIndex &index)
-{
-    if (!index.isValid()) return;
-    if (!index.data(MessageModel::IsFileRole).toBool()) return;
-
-    const QString fileId = index.data(MessageModel::FileIdRole).toString();
-    const QString fileName = index.data(MessageModel::FileNameRole).toString();
-    if (fileId.isEmpty()) return;
-
-    const QString savePath = QFileDialog::getSaveFileName(this, QStringLiteral("保存文件"), fileName);
-    if (savePath.isEmpty()) return;
-
-    setStatusText(QStringLiteral("正在下载 %1 ...").arg(fileName));
-    m_files->download(fileId, savePath);
-
-    // 下载完成提示（一次性连接）
-    connect(m_files, &FileClient::downloadFinished, this, [this](const QString &p) {
-        setStatusText(QStringLiteral("已保存：%1").arg(p));
-    }, Qt::SingleShotConnection);
-    connect(m_files, &FileClient::downloadFailed, this, [this](const QString &e) {
-        setStatusText(QStringLiteral("下载失败：%1").arg(e));
-        QMessageBox::warning(this, QStringLiteral("下载失败"), e);
-    }, Qt::SingleShotConnection);
-}
-
 void MainWindow::sendCurrent()
 {
     if (m_currentConv.isEmpty()) {
@@ -1911,6 +1710,18 @@ void MainWindow::onChatContextMenu(const QPoint &pos)
     if (!msg.via.isEmpty()) mo.insert(QStringLiteral("via"), msg.via);
     mo.insert(QStringLiteral("seq"), double(msg.seq));
     mo.insert(QStringLiteral("ts"), double(msg.ts));
+    if (msg.isFile()) {
+        QJsonObject f;
+        f.insert(QStringLiteral("id"), msg.file.id);
+        f.insert(QStringLiteral("name"), msg.file.name);
+        f.insert(QStringLiteral("size"), double(msg.file.size));
+        f.insert(QStringLiteral("mime"), msg.file.mime);
+        f.insert(QStringLiteral("sha256"), msg.file.sha256);
+        mo.insert(QStringLiteral("kind"), QStringLiteral("file"));
+        mo.insert(QStringLiteral("file"), f);
+    } else {
+        mo.insert(QStringLiteral("kind"), QStringLiteral("text"));
+    }
 
     QMenu menu(this);
     for (const xpr::MessageActionInfo &a : actions) {
